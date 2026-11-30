@@ -4,11 +4,12 @@ scipy>=1.11
 scikit-learn>=1.3
 scikit-image>=0.21
 matplotlib>=3.7
+pandas>=2.0          # sweep.py
 pytest>=7
 # Lower bounds are indicative; tested with numpy 2.4, scipy 1.17,
 # scikit-learn 1.9, scikit-image 0.26, matplotlib 3.11 on Python 3.11.
 
 # Legacy / exploratory scripts only (not needed for the demo):
-#   airy_get_psf.py        -> pandas, pims, dask, seaborn  (+ bead data, not in repo)
+#   airy_get_psf.py        -> pims, dask, seaborn  (+ bead data, not in repo; out of scope)
 #   nn_model.py, *variable_psf.py -> keras 2.x with keras.wrappers.scikit_learn
 #                            (removed in Keras 3; needs tensorflow<2.16)

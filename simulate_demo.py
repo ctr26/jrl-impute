@@ -34,16 +34,83 @@ from skimage import color, data
 from skimage.metrics import structural_similarity as ssim
 from skimage.transform import rescale
 
+from scipy.interpolate import RBFInterpolator
+from sklearn.decomposition import PCA
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+from sklearn.gaussian_process import GaussianProcessRegressor
+from sklearn.gaussian_process.kernels import RBF, ConstantKernel, WhiteKernel
 from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
+from sklearn.linear_model import Ridge
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import PolynomialFeatures
 
 import richardson_lucy
+
+# %% Coordinate -> PSF regressors
+# A nuked row has only its coordinates observed, so imputing it is regression
+# from (row, col) to the PSF patch, fitted on the bead rows.
+
+
+class CoordRegressor:
+    """Imputer adaptor: X = [coords | patches with NaN rows] -> X with rows filled."""
+
+    def __init__(self, model):
+        self.model = model
+
+    def fit_transform(self, X):
+        coords, P = X[:, :2], X[:, 2:].copy()
+        missing = np.isnan(P).any(axis=1)
+        self.model.fit(coords[~missing], P[~missing])
+        P[missing] = self.model.predict(coords[missing])
+        return np.hstack([coords, P])
+
+
+class RBFRegressor:
+    """Thin-plate-spline interpolation of each PSF pixel over the field."""
+
+    def __init__(self, kernel="thin_plate_spline", smoothing=0.0):
+        self.kernel, self.smoothing = kernel, smoothing
+
+    def fit(self, coords, P):
+        self.f = RBFInterpolator(coords, P, kernel=self.kernel, smoothing=self.smoothing)
+        return self
+
+    def predict(self, coords):
+        return self.f(coords)
+
+
+class PCARegressor:
+    """Low-rank PSF basis from the beads; interpolate the PC weights over the field."""
+
+    def __init__(self, n_components=5, regressor=RBFRegressor):
+        self.n_components, self.regressor = n_components, regressor
+
+    def fit(self, coords, P):
+        self.pca = PCA(n_components=min(self.n_components, len(P) - 1)).fit(P)
+        self.reg = self.regressor().fit(coords, self.pca.transform(P))
+        return self
+
+    def predict(self, coords):
+        return self.pca.inverse_transform(self.reg.predict(coords))
+
+
+def gp_regressor():
+    # Length scale in field widths. Unbounded, the marginal-likelihood optimum
+    # collapsed to ~1e-5 and the GP predicted the mean everywhere.
+    kernel = (ConstantKernel(1.0) * RBF(length_scale=0.3, length_scale_bounds=(0.05, 5))
+              + WhiteKernel(1e-6, (1e-10, 1e-2)))
+    return GaussianProcessRegressor(kernel=kernel, normalize_y=True, random_state=0)
+
 
 IMPUTERS = {
     "mean": lambda: SimpleImputer(missing_values=np.nan, strategy="mean"),
     "knn": lambda: KNNImputer(missing_values=np.nan, n_neighbors=5, weights="distance"),
     "iterative": lambda: IterativeImputer(missing_values=np.nan, max_iter=10,
                                           min_value=0, random_state=0),
+    "poly": lambda: CoordRegressor(make_pipeline(PolynomialFeatures(3), Ridge(alpha=1e-3))),
+    "rbf": lambda: CoordRegressor(RBFRegressor()),
+    "pca_rbf": lambda: CoordRegressor(PCARegressor()),
+    "gp": lambda: CoordRegressor(gp_regressor()),
 }
 
 # %% PSF models
@@ -148,24 +215,27 @@ def score(truth, estimate):
 # %% Main
 
 
-def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
-        max_iter=30, seed=0, outdir="output", verbose=False):
-    rng = np.random.default_rng(seed)
-
+def simulate_scene(scale, psf_size, variable_psf, rng):
+    """Test card, true PSF table, true H and the noisy measurement."""
     # %% Creating the test card image
     astro = rescale(color.rgb2gray(data.astronaut()), 1.0 / scale)
     shape = astro.shape
     if psf_size is None:
         psf_size = 7 if variable_psf else 3
-    psf_at = make_psf_at(shape, variable_psf, psf_size)
-    patches = psf_table(shape, psf_at)
-
-    print(f"Build measurement matrix ({np.prod(shape)} voxels).")
+    patches = psf_table(shape, make_psf_at(shape, variable_psf, psf_size))
     H = build_measurement_matrix(shape, patches)
     astro_blur = (H.T @ astro.ravel()).reshape(shape)
 
-    # Add Noise to Image
+    # Add Noise to Image (additive and signal-independent; see docs/method.md)
     astro_noisy = astro_blur + (rng.poisson(lam=25, size=shape) - 10) / 255.
+    return astro, shape, patches, H, astro_noisy
+
+
+def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
+        max_iter=30, seed=0, outdir="output", verbose=False):
+    rng = np.random.default_rng(seed)
+    astro, shape, patches, H, astro_noisy = simulate_scene(scale, psf_size, variable_psf, rng)
+    print(f"Built measurement matrix ({np.prod(shape)} voxels).")
 
     # %% Begin RL matrix deconvolvution
     # Raw RL, no imputation: deconvolve with the true H

@@ -25,6 +25,14 @@
   - Overstated doc claims corrected: `iterative` vs `mean`, the 92 % figure (now 94 %), Lemma 2 convergence, and the noise model.
   - The `H` build was O(N_v²) in time; it is now vectorised (11 s → 0.01 s at 128²).
   - Verified correct by the reviewer: the forward model, the proofs, every table number, the `beta`/`sigmaSq` semantics, and the legacy import swaps.
+- **Questions asked**: where is the real bead data, and which next step: better spatial regressors on simulated data, or the bead z-stacks?
+- **Request**: "only use simulated data".
+- **Decision**: out of scope: real bead data and `airy_get_psf.py`. Next step: better position-aware imputers, compared on simulated data.
+- **Done**:
+  - Added the imputers `poly`, `rbf`, `pca_rbf` and `gp` (`CoordRegressor` adaptor).
+  - Added `sweep.py`: 7 imputers × 5 bead counts × 5 seeds, writing CSVs and a figure to `docs/figures/`.
+  - Headline: `rbf` is the best PSF estimator, and SSIM saturates by about 50 beads.
+  - Found and documented the patchwork effect, and the `pca_rbf` ≈ `rbf` lemma.
+  - The GP needed a bounded length scale; unbounded, ℓ collapsed to about 1e-5.
 - **Open questions for Craig**:
-  - Real bead data: where does it live now? The paths in `airy_get_psf.py` point at `~/+projects/2019_jrl/...`.
-  - Next step: try better spatial regressors on the simulated data, or port the patch-space pipeline to the bead z-stacks?
+  - Which harder simulated case next: noisy bead PSFs, anisotropic or Airy PSFs, bead placement, or larger fields? Candidates are listed in [method.md](method.md#open-directions).

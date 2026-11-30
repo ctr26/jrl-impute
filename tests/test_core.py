@@ -131,3 +131,45 @@ def test_run_smoke(tmp_path):
     assert all(np.isfinite(v) for v in res.values())
     assert (tmp_path / "simulate_demo.png").exists()
     assert (tmp_path / "psf_table.png").exists()
+
+
+def test_rbf_interpolates_beads_and_beats_knn():
+    shape = (32, 32)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
+
+    def rmse(method):
+        _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=60, method=method,
+                                               rng=np.random.default_rng(0))
+        return np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))
+
+    assert rmse("rbf") < 0.5 * rmse("knn")
+
+
+def test_pca_rbf_is_projection_of_rbf():
+    # RBF interpolation is linear in the data, so interpolating PC scores equals
+    # projecting the RBF-interpolated patches onto the PCA subspace.
+    rng = np.random.default_rng(0)
+    coords = rng.uniform(size=(40, 2))
+    P = rng.uniform(size=(40, 9))
+    query = rng.uniform(size=(15, 2))
+    pr = sd.PCARegressor(n_components=3).fit(coords, P)
+    direct = sd.RBFRegressor().fit(coords, P).predict(query)
+    projected = pr.pca.inverse_transform(pr.pca.transform(direct))
+    np.testing.assert_allclose(pr.predict(query), projected, atol=1e-10)
+
+
+def test_sweep_smoke(tmp_path):
+    import sweep
+    summary = sweep.main(["--seeds", "1", "--beads", "20", "40", "--imputers", "mean", "rbf",
+                          "--max-iter", "3", "--outdir", str(tmp_path)])
+    assert set(summary.imputer) == {"mean", "rbf"} and len(summary) == 4
+    for name in ("sweep_raw.csv", "sweep_summary.csv", "sweep.png"):
+        assert (tmp_path / name).exists()
+
+
+def test_merge_identical_groups_only_coinciding_series():
+    import pandas as pd
+    import sweep
+    rows = [dict(imputer=m, beads=b, psf_rmse_mean=v, ssim_mean=v)
+            for m, v in [("a", 1.0), ("b", 1.001), ("c", 2.0)] for b in (10, 20)]
+    assert sweep.merge_identical(pd.DataFrame(rows), ["a", "b", "c"]) == [["a", "b"], ["c"]]
