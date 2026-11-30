@@ -463,7 +463,7 @@ history = model.train(X,Y, validation_data=(X_val,Y_val))
 #     from sklearn.linear_model import BayesianRidge
 #     # %% Matrix impute
 #
-#     imp = IterativeImputer(missing_values=np.NaN,
+#     imp = IterativeImputer(missing_values=np.nan,
 #                            verbose=2, estimator=BayesianRidge())
 #     imp.fit(measurement_matrix_3d_nuked)
 #     H_fixed = imp.transform(measurement_matrix_3d_nuked)

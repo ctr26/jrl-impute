@@ -32,7 +32,7 @@ from sklearn import svm, linear_model
 # import microscPSF.microscPSF as msPSF
 from skimage.metrics import structural_similarity as ssim
 
-from scipy import matrix
+from numpy import matrix  # scipy.matrix was removed
 from scipy.sparse import coo_matrix
 import time
 from scipy import linalg
@@ -220,7 +220,7 @@ measurement_matrix = matrix(np.zeros((N_p, N_v)))
 # Set up arrays for generating H
 # %% codecell
 zero_image = np.zeros_like(astro)
-psf_window_volume = np.full((N_v,psf_window_w, psf_window_h), np.NaN)
+psf_window_volume = np.full((N_v,psf_window_w, psf_window_h), np.nan)
 
 x_astro, y_astro = astro_blur.shape
 xx_astro, yy_astro = np.meshgrid(np.linspace(-1, 1, x_astro),
@@ -318,10 +318,10 @@ rows_to_nuke = np.random.choice(
 # Remove rows
 # %% codecell
 psf_window_volume_nuked = psf_window_volume.copy()
-psf_window_volume_nuked[rows_to_nuke,:, :] = np.NaN
+psf_window_volume_nuked[rows_to_nuke,:, :] = np.nan
 
 H_nuked = measurement_matrix.copy()
-H_nuked[rows_to_nuke,:] = np.NaN
+H_nuked[rows_to_nuke,:] = np.nan
 # %% codecell
 
 # %% codecell

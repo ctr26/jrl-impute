@@ -3,6 +3,15 @@
 # 2) Use spatially varying PSF for RL on skimage
 #   How do abberate  - skip
 # 3) Put NaNs in matrix and impute
+#
+# Run:  python simulate_demo.py                  # boxcar PSF, 64x64 test card
+#       python simulate_demo.py --variable-psf   # Gaussian PSF widening with radius
+#       python simulate_demo.py --help
+#
+# The PSF table is imputed in patch space (one row per voxel, one column per
+# PSF pixel), not in the full measurement matrix. Pixel-space rows of H are
+# shifted copies of the PSF, so a column-wise imputer cannot recover a fully
+# missing row from them. See docs/method.md.
 
 # https://scikit-learn.org/stable/modules/impute.html
 # https://en.wikipedia.org/wiki/Matrix_completion
@@ -11,141 +20,206 @@
 
 # https://scikit-image.org/docs/dev/api/skimage.restoration.html#skimage.restoration.richardson_lucy
 
-from skimage.metrics import structural_similarity as ssim
+import argparse
+import os
 
-import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-# import microscPSF.microscPSF as msPSF
-import PIL
-import scipy
-
-from scipy import matrix
-from scipy.sparse import coo_matrix
-import time
-from scipy import linalg
-from skimage import color, data, restoration
-from skimage.transform import rescale, resize, downscale_local_mean
+import numpy as np
+import scipy.sparse
 from scipy.signal import convolve2d as conv2
-# import matlab.engine
-import pandas as pd
+from skimage import color, data
+from skimage.metrics import structural_similarity as ssim
+from skimage.transform import rescale
+
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+from sklearn.impute import IterativeImputer, KNNImputer, SimpleImputer
 
 import richardson_lucy
 
-from sklearn.preprocessing import Imputer
-from sklearn.experimental import enable_iterative_imputer
-from sklearn.impute import IterativeImputer
-# from sklearn.experimental import enable_iterative_imputer
+IMPUTERS = {
+    "mean": lambda: SimpleImputer(missing_values=np.nan, strategy="mean"),
+    "knn": lambda: KNNImputer(missing_values=np.nan, n_neighbors=5, weights="distance"),
+    "iterative": lambda: IterativeImputer(missing_values=np.nan, max_iter=10, random_state=0),
+}
 
-from sklearn.impute import SimpleImputer
-
-import os
-
-#%% Creating the test card image
-
-scale = 4.0
-# scale = 1.0
-# int(12/scale)
-psf = np.ones((int(12/scale),int(12/scale)))/int(12/scale)**2 #Boxcar
-astro = rescale(color.rgb2gray(data.astronaut()),1.0/scale);
-astro_blur = conv2(astro, psf, 'same')# astro_blur = rescale(astro_blur, 1.0 / 4)
-
-# Add Noise to Image
-astro_noisy = astro_blur.copy()
-astro_noisy += (np.random.poisson(lam=25, size=astro_blur.shape) - 10) / 255.
-# astro_blur
-# deconvolved_RL = restoration.richardson_lucy(astro_blur, psf, iterations=100)
-astro_blur = astro_noisy
-plt.imshow(astro_noisy)
-plt.imshow(psf)
-
-# plt.imshow(deconvolved_RL)
-
-#%% Build measurement matrix.
-print("Build measurement matrix.")
-##s H = [h_i,j] each row is a line of PSF centered on x,y filled with zeros
-
-N_v = np.ma.size(astro);N_v
-N_p = np.ma.size(astro_blur);N_p
-measurement_matrix = matrix(np.zeros((N_p,N_v)))
-
-zero_image = np.zeros_like(astro)
-astro_shape = astro.shape
-
-for i in np.arange(N_v):
-    delta_image = np.zeros_like(astro)
-    delta_image[np.unravel_index(i,astro_shape)] = 1
-    delta_PSF = scipy.ndimage.convolve(delta_image,psf)
-    measurement_matrix[i,:] = delta_PSF.flatten()
-    # plt.imshow(delta_image)
-    # plt.show()
-astro_noisy_vector = np.matrix(astro_noisy.flatten()).transpose();astro_noisy_vector
-plt.imshow(measurement_matrix)
-# plt.show()
-plt.imshow(psf)
-#%% Begin RL matrix deconvolvution
-print("Build measurement matrix.")
-#
-# x0 = None
-# Rtol = 1e-6
-# NE_Rtol = 1e-6
-# max_iter = 100
-# sigmaSq = 0.0
-# beta = 0.0
-
-measurement_matrix_LO = scipy.sparse.linalg.aslinearoperator(measurement_matrix);measurement_matrix_LO
-input_vector = astro_noisy_vector
+# %% PSF models
 
 
-# Raw RL, no imputation
-FLAG_RAW = 1
-if(FLAG_RAW):
-    astro_rl_flat = richardson_lucy.matrix_reconstruction(
-                    scipy.sparse.linalg.aslinearoperator(measurement_matrix),
-                    input_vector,max_iter=30)
-    # astro_rl = astro
-    astro_rl = np.reshape(np.array(astro_rl_flat),astro_blur.shape)
-
-    fig, ax = plt.subplots(1,3,figsize=[6.4*2, 4.8*2])
-
-    ax[0].imshow(astro)
-    ax[0].title.set_text("Raw")
-
-    ax[1].imshow(astro_noisy)
-    ax[1].title.set_text("Corrupted")
-
-    ax[2].imshow(astro_rl)
-    ax[2].title.set_text("Recovered")
+def psf_boxcar(size=3):
+    return np.ones((size, size)) / size**2
 
 
-#%% Matrix imputation
+def psf_guass(w=7, h=7, sigma=1.0):
+    """Normalised Gaussian on a w x h pixel grid, sigma in pixels."""
+    xx, yy = np.meshgrid(np.arange(w) - (w - 1) / 2, np.arange(h) - (h - 1) / 2)
+    psf = np.exp(-(xx**2 + yy**2) / (2 * sigma**2))
+    return psf / psf.sum()
 
-H_df = pd.DataFrame(measurement_matrix)
 
-#Remove all random sampled rows
-beads = 100
+def sigma_scale(r_dist, sigma_min=0.6, sigma_max=2.0):
+    """PSF width growing with normalised radius r in [0, sqrt(2)]."""
+    return sigma_min + (sigma_max - sigma_min) * r_dist / np.sqrt(2)
 
-rows_to_nuke = np.random.choice(np.arange(measurement_matrix.shape[0]),measurement_matrix.shape[0]-beads)
-# rows_to_nuke=np.random.choice(np.arange(0,measurement_matrix.shape[0]), measurement_matrix.shape[0]-beads, replace=False);rows_to_nuke
-# rows_to_nuke = (np.rint(np.random.choice(H.shape[0]-beads))*H.shape[0]).astype(int)
-H_nuked = measurement_matrix.copy()
 
-for i in rows_to_nuke:
-    delta_image = np.zeros_like(astro)
-    delta_image[np.unravel_index(i,astro_shape)] = 1
-    psf_nan = np.zeros_like(psf)*np.NaN;psf_nan
-    delta_PSF = scipy.ndimage.convolve(delta_image,psf_nan)
-    # plt.imshow(delta_PSF)
-    H_nuked[i,:] = delta_PSF.flatten()
-    # delta_PSF = psf_xy
-    # plt.imshow(delta_image)
-    # plt.show()
-plt.imshow(H_nuked)
-plt.savefig("output/H_nuked.png")
+def psf_table(shape, psf_at):
+    """One flattened PSF patch per voxel: array [N_v, k*k]."""
+    return np.stack([psf_at(np.unravel_index(i, shape)).ravel()
+                     for i in range(np.prod(shape))])
 
-imp = SimpleImputer(missing_values=np.nan, strategy='mean',verbose=1)
-imp = IterativeImputer(missing_values=np.nan,verbose=1)
-imp.fit(H_nuked)
-H_fixed = imp.transform(H_nuked)
-error = ssim(measurement_matrix,H_fixed)
-# plt.show()
-plt.imshow(H_fixed)
+
+def make_psf_at(shape, variable, psf_size):
+    if not variable:
+        static_psf = psf_boxcar(psf_size)
+        return lambda coords: static_psf
+    yy, xx = np.meshgrid(np.linspace(-1, 1, shape[0]), np.linspace(-1, 1, shape[1]),
+                         indexing="ij")
+    r_map = np.sqrt(xx**2 + yy**2)
+    return lambda coords: psf_guass(psf_size, psf_size, sigma_scale(r_map[coords]))
+
+
+# %% Build measurement matrix.
+
+
+def build_measurement_matrix(shape, patches):
+    """H = [h_i,j]: row i is the image of a delta at voxel i blurred by patch i.
+
+    Sparse CSR, [N_v x N_p]. The forward model is y = H.T @ x, which equals
+    conv2(x, psf, 'same') when every patch is the same psf.
+    """
+    k = int(np.sqrt(patches.shape[1]))
+    rows, cols, vals = [], [], []
+    for i in range(np.prod(shape)):
+        delta_image = np.zeros(shape)
+        delta_image[np.unravel_index(i, shape)] = 1
+        delta_PSF = conv2(delta_image, patches[i].reshape(k, k), "same").ravel()
+        nz = np.flatnonzero(delta_PSF)
+        rows.append(np.full(nz.size, i))
+        cols.append(nz)
+        vals.append(delta_PSF[nz])
+    N = np.prod(shape)
+    return scipy.sparse.csr_matrix(
+        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(N, N))
+
+
+def deconvolve(H, measured, shape, max_iter, verbose=False):
+    x = richardson_lucy.matrix_reconstruction(H.T, measured, max_iter=max_iter,
+                                              verbose=verbose)
+    return x.reshape(shape)
+
+
+# %% Matrix imputation
+
+
+def nuke_and_impute(patches, shape, beads, method, rng):
+    """Keep `beads` random rows of the PSF table, NaN the rest, impute them.
+
+    Voxel (row, col) coordinates are appended as always-observed features so
+    position-aware imputers (knn, iterative) can use them.
+    """
+    N_v = patches.shape[0]
+    beads_idx = rng.choice(N_v, size=beads, replace=False)
+    rows_to_nuke = np.setdiff1d(np.arange(N_v), beads_idx)
+    coords = np.stack(np.unravel_index(np.arange(N_v), shape), axis=1).astype(float)
+    coords /= max(shape)
+
+    P_nuked = patches.copy()
+    P_nuked[rows_to_nuke] = np.nan
+    imp = IMPUTERS[method]()
+    P_fixed = imp.fit_transform(np.hstack([coords, P_nuked]))[:, 2:]
+    # PSFs are non-negative and sum to one
+    P_fixed = np.clip(P_fixed, 0, None)
+    P_fixed /= P_fixed.sum(axis=1, keepdims=True)
+    return P_nuked, P_fixed, rows_to_nuke
+
+
+def score(truth, estimate):
+    return ssim(truth, estimate, data_range=truth.max() - truth.min())
+
+
+# %% Main
+
+
+def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
+        max_iter=30, seed=0, outdir="output", verbose=False):
+    rng = np.random.default_rng(seed)
+
+    # %% Creating the test card image
+    astro = rescale(color.rgb2gray(data.astronaut()), 1.0 / scale)
+    shape = astro.shape
+    if psf_size is None:
+        psf_size = 7 if variable_psf else 3
+    psf_at = make_psf_at(shape, variable_psf, psf_size)
+    patches = psf_table(shape, psf_at)
+
+    print(f"Build measurement matrix ({np.prod(shape)} voxels).")
+    H = build_measurement_matrix(shape, patches)
+    astro_blur = (H.T @ astro.ravel()).reshape(shape)
+
+    # Add Noise to Image
+    astro_noisy = astro_blur + (rng.poisson(lam=25, size=shape) - 10) / 255.
+
+    # %% Begin RL matrix deconvolvution
+    # Raw RL, no imputation: deconvolve with the true H
+    astro_rl = deconvolve(H, astro_noisy, shape, max_iter, verbose)
+
+    # Imputed H: deconvolve with an H rebuilt from `beads` measured PSFs
+    P_nuked, P_fixed, rows_to_nuke = nuke_and_impute(patches, shape, beads, method, rng)
+    H_fixed = build_measurement_matrix(shape, P_fixed)
+    astro_rl_imputed = deconvolve(H_fixed, astro_noisy, shape, max_iter, verbose)
+
+    results = {
+        "ssim_noisy": score(astro, astro_noisy),
+        "ssim_rl_true_H": score(astro, astro_rl),
+        "ssim_rl_imputed_H": score(astro, astro_rl_imputed),
+        "psf_rmse_imputed": float(np.sqrt(np.mean((P_fixed[rows_to_nuke]
+                                                   - patches[rows_to_nuke])**2))),
+    }
+    for key, val in results.items():
+        print(f"{key:>20}: {val:.4f}")
+
+    os.makedirs(outdir, exist_ok=True)
+    fig, ax = plt.subplots(1, 4, figsize=[6.4 * 2.5, 4.8])
+    for a, img, title in zip(ax,
+                             [astro, astro_noisy, astro_rl, astro_rl_imputed],
+                             ["Raw", "Corrupted", "Recovered (true H)",
+                              f"Recovered ({method}-imputed H, {beads} beads)"]):
+        a.imshow(img, cmap="gray")
+        a.set_title(title)
+        a.axis("off")
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "simulate_demo.png"))
+
+    fig, ax = plt.subplots(1, 3, figsize=[6.4 * 2, 4.8])
+    for a, img, title in zip(ax, [patches, P_nuked, P_fixed],
+                             ["PSF table", "PSF table (nuked)", "PSF table (imputed)"]):
+        a.imshow(img, aspect="auto", interpolation="nearest")
+        a.set_title(title)
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "psf_table.png"))
+    plt.close("all")
+    return results
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--scale", type=float, default=8.0,
+                   help="downscale factor for the 512x512 astronaut (8 -> 64x64)")
+    p.add_argument("--psf-size", type=int, default=None,
+                   help="PSF patch width in pixels (default 3 boxcar, 7 variable)")
+    p.add_argument("--variable-psf", action="store_true",
+                   help="Gaussian PSF that widens with distance from centre")
+    p.add_argument("--beads", type=int, default=100, help="number of measured PSFs")
+    p.add_argument("--imputer", choices=sorted(IMPUTERS), default="knn")
+    p.add_argument("--max-iter", type=int, default=30, help="RL iterations")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--outdir", default="output")
+    p.add_argument("--verbose", action="store_true", help="print RL residuals")
+    a = p.parse_args(argv)
+    return run(a.scale, a.psf_size, a.variable_psf, a.beads, a.imputer, a.max_iter,
+               a.seed, a.outdir, a.verbose)
+
+
+if __name__ == "__main__":
+    main()

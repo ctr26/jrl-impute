@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import PIL
 import scipy
 
-from scipy import matrix
+from numpy import matrix  # scipy.matrix was removed
 from scipy.sparse import coo_matrix
 import time
 from scipy import linalg
@@ -90,7 +90,7 @@ x_astro, y_astro = astro_blur.shape
 xx_astro, yy_astro = np.meshgrid(np.linspace(-1, 1, x_astro),
                                     np.linspace(-1, 1, y_astro))
 psf_window_w, psf_window_h = (psf_w, psf_h)
-psf_window_volume = np.full((psf_window_w, psf_window_h, N_v), np.NaN)
+psf_window_volume = np.full((psf_window_w, psf_window_h, N_v), np.nan)
 
 illumination = np.cos(64 / 2 * np.pi * xx_astro)
 
@@ -156,12 +156,12 @@ rows_to_nuke = np.random.choice(
 rows_to_nuke
 # rows_to_nuke
 psf_window_volume_nuked = psf_window_volume.copy()
-psf_window_volume_nuked[rows_to_nuke,:, :] = np.NaN
+psf_window_volume_nuked[rows_to_nuke,:, :] = np.nan
 
 # plt.imshow(np.reshape(psf_window_volume_nuked,(128*128,10*10)))
 
 H_nuked = measurement_matrix.copy()
-H_nuked[rows_to_nuke,:] = np.NaN
+H_nuked[rows_to_nuke,:] = np.nan
 # H_nuked.shape
 # np.sum(np.isfinite(H_nuked[:,0]))
 # plt.imshow(H_nuked)

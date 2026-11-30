@@ -264,9 +264,13 @@ sns.scatterplot(x=x_list, y=y_list, hue=pc_weights[0])
 # xy_coords[:,0], xy_coords[:,1], pc_weights
 # %%
 
-from scipy.interpolate import interp2d
+from scipy.interpolate import LinearNDInterpolator
 
-f = interp2d(x_list, y_list, pc_weights[0])
+# scipy.interpolate.interp2d was removed (scipy 1.14); same call shape:
+# f(x_coords, y_coords) -> array [len(y_coords), len(x_coords)], NaN outside the bead hull.
+_f_lin = LinearNDInterpolator(np.c_[x_list, y_list], pc_weights[0])
+def f(xq, yq):
+    return _f_lin(*np.meshgrid(xq, yq))
 plt.hist(pc_weights[0])
 plt.show()
 # x_coords = np.arange(min(x_list), max(x_list) + 1)
@@ -440,7 +444,7 @@ print(
 )
 # %%
 import scipy.stats as stats
-from sklearn.utils.fixes import loguniform
+from scipy.stats import loguniform
 from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
 
 # param_dist = {"alpha": loguniform(1e-4, 1e0)}
