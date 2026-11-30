@@ -34,7 +34,7 @@ $$
 
 ## Lemma 2 — the old `Aᵀ1 + 1` normalisation shrinks the solution
 
-The pre-revival code divided by `n + 1`. That `+1` is harmless in the light-field code it came from, where `n_j ≫ 1`. For a microscope PSF, `n_j ≈ 1`.
+The pre-revival code divided by `n + 1`. That `+1` is negligible whenever `n_j ≫ 1`. That is presumably why it was harmless in the light-field code this was ported from, though that is unverified. For a normalised microscope PSF, `n_j ≈ 1`.
 
 **Claim.** Assume `A x̂ = b` has a positive solution `x̂` and `n = Aᵀ1 = γ·1`. Then the iteration `x' = x ⊙ Aᵀ(b/Ax) / (n + 1)` has the fixed point `x* = γ/(γ+1) · x̂`. For a normalised PSF (`γ = 1`), that is **`x̂ / 2`**.
 
@@ -44,6 +44,13 @@ The pre-revival code divided by `n + 1`. That `+1` is harmless in the light-fiel
 - `Aᵀ(1/s · 1) = n/s = (γ/s)·1`
 
 The fixed-point condition `Aᵀ(b/Ax*) = n + 1` therefore reads `γ/s = γ + 1`, which gives `s = γ/(γ+1)`. ∎
+
+**Convergence, not just a fixed point.**
+
+- The `+1` iteration is the EM/MM update for the penalised Poisson log-likelihood `ℓ(x) = Σ_i b_i log(Ax)_i − nᵀx − 1ᵀx`. This `ℓ` is concave.
+- Its KKT condition at an interior maximiser is `Aᵀ(b/Ax) = n + 1`. The computation above shows `s·x̂` satisfies it.
+- EM increases `ℓ` monotonically, so from a positive start the iterates converge to that maximiser (Shepp–Vardi argument).
+- Uniqueness: when `A` has full column rank, `s·x̂` is the unique maximiser.
 
 **Corollary (flux).** The same telescoping as Lemma 1 gives `Σ_j (n_j+1) x'_j = 1ᵀ b`. So the predicted flux `nᵀx'` sits strictly below `1ᵀb` whenever `x' ≠ 0`.
 

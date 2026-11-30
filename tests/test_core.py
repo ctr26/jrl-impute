@@ -7,15 +7,43 @@ import richardson_lucy
 import simulate_demo as sd
 
 
-def test_forward_model_matches_conv2_for_asymmetric_psf():
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 5])
+def test_forward_model_matches_conv2_for_asymmetric_psf(k):
     # H rows are per-voxel PSFs, so the forward operator is H.T
     rng = np.random.default_rng(0)
     shape = (9, 11)
-    psf = rng.uniform(size=(3, 3))
+    psf = rng.uniform(size=(k, k))
     patches = np.tile(psf.ravel(), (np.prod(shape), 1))
     H = sd.build_measurement_matrix(shape, patches)
     x = rng.uniform(size=shape)
     np.testing.assert_allclose((H.T @ x.ravel()).reshape(shape), conv2(x, psf, "same"))
+
+
+def test_rows_of_H_match_per_voxel_conv2():
+    # Variable patches: row i must equal conv2(delta_i, patch_i, 'same')
+    rng = np.random.default_rng(1)
+    shape, k = (6, 7), 4
+    patches = rng.uniform(size=(np.prod(shape), k * k))
+    H = sd.build_measurement_matrix(shape, patches).toarray()
+    for i in range(np.prod(shape)):
+        delta = np.zeros(shape)
+        delta[np.unravel_index(i, shape)] = 1
+        np.testing.assert_allclose(H[i], conv2(delta, patches[i].reshape(k, k), "same").ravel())
+
+
+def test_deconvolve_uses_transpose():
+    # With an asymmetric PSF, RL with H.T must beat RL with H
+    rng = np.random.default_rng(0)
+    shape = (24, 24)
+    psf = np.zeros((5, 5))
+    psf[2, 2:] = [0.4, 0.3, 0.3]  # smear to one side only
+    patches = np.tile(psf.ravel(), (np.prod(shape), 1))
+    H = sd.build_measurement_matrix(shape, patches)
+    x = rng.uniform(0.2, 1.0, shape)
+    y = conv2(x, psf, "same")
+    err_good = np.abs(sd.deconvolve(H, y, shape, 200) - x).mean()
+    err_bad = np.abs(sd.deconvolve(H.T.tocsr(), y, shape, 200) - x).mean()
+    assert err_good < 0.5 * err_bad
 
 
 def test_rl_recovers_intensity_scale():
@@ -56,6 +84,44 @@ def test_knn_beats_mean_for_variable_psf():
         return np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))
 
     assert rmse("knn") < rmse("mean")
+
+
+@pytest.mark.parametrize("beads", [0, 64])
+def test_nuke_rejects_bad_bead_count(beads):
+    shape = (8, 8)
+    patches = sd.psf_table(shape, lambda c: sd.psf_boxcar(3))
+    with pytest.raises(ValueError):
+        sd.nuke_and_impute(patches, shape, beads, "mean", np.random.default_rng(0))
+
+
+def test_imputed_rows_are_valid_psfs_for_all_imputers():
+    shape = (12, 12)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    for method in sd.IMPUTERS:
+        _, P_fixed, _ = sd.nuke_and_impute(patches, shape, beads=10, method=method,
+                                           rng=np.random.default_rng(0))
+        assert np.all(np.isfinite(P_fixed)) and np.all(P_fixed >= 0)
+        np.testing.assert_allclose(P_fixed.sum(axis=1), 1)
+
+
+def test_zero_sum_rows_fall_back_to_mean_bead_psf(monkeypatch):
+    class Negative:  # imputer that returns all-negative patches
+        def fit_transform(self, X):
+            out = X.copy()
+            out[np.isnan(out)] = -1.0
+            return out
+
+    monkeypatch.setitem(sd.IMPUTERS, "neg", Negative)
+    shape = (6, 6)
+    patches = sd.psf_table(shape, lambda c: sd.psf_boxcar(3))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, 3, "neg", np.random.default_rng(0))
+    np.testing.assert_allclose(P_fixed[nuked], patches[nuked])
+
+
+def test_run_variable_psf_iterative(tmp_path):
+    res = sd.run(scale=16, variable_psf=True, beads=20, method="iterative", max_iter=5,
+                 outdir=str(tmp_path))
+    assert all(np.isfinite(v) for v in res.values())
 
 
 def test_run_smoke(tmp_path):

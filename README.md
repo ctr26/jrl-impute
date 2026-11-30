@@ -27,13 +27,13 @@ pip install -r requirements.txt
 python simulate_demo.py                                  # invariant 3×3 boxcar PSF
 python simulate_demo.py --variable-psf --imputer knn     # Gaussian PSF widening with radius
 python simulate_demo.py --help                           # scale, beads, imputer, iterations, seed…
-python -m pytest                                         # 6 tests, ~3 s
+python -m pytest                                         # 17 tests, ~5 s
 ```
 
-- **Outputs** go to `output/` (git-ignored):
+- **Outputs** go to `output/`. It is git-ignored, apart from two legacy figures that were already committed (`H_fixed.png`, `H_nuked.png`); the demo doesn't overwrite them.
   - `simulate_demo.png`: truth, corrupted, RL with the true `H`, RL with the imputed `H`.
   - `psf_table.png`: the PSF table before nuking, after nuking, and after imputation.
-- **Runtime**: about 10 s at the default 64×64.
+- **Runtime**: about 4 s (boxcar) to 7 s (variable PSF) at the default 64×64.
 
 ## Results (64×64, 100 beads, 30 RL iterations, seed 0)
 
@@ -60,10 +60,10 @@ The full table, with an explanation of why `iterative` equals `mean` here, is in
 |---|---|---|
 | `simulate_demo.py` | Main demo: simulate → impute → deconvolve → score | ✅ tested |
 | `richardson_lucy.py` | Matrix RL solver (RestoreTools port) | ✅ tested |
-| `tests/test_core.py` | Forward model, RL scale, imputation, smoke run | ✅ |
+| `tests/test_core.py` | Forward model and `Hᵀ` convention, RL scale, imputation validity, smoke runs | ✅ |
 | `simulate_demo_variable_psf.py`, `_simulate_demo_variable_psf.py` | Earlier variable-PSF explorations, NN regressors | ⚠️ need Keras 2.x (`keras.wrappers.scikit_learn`) |
 | `nn_model.py` | Keras PSF models | ⚠️ needs Keras 2.x |
-| `airy_get_psf.py` | Real data: bead PSF extraction, PCA, spatial regression | ⚠️ needs `pims`, `dask`, `seaborn` and bead data (not in repo; hard-coded paths) |
+| `airy_get_psf.py` | Real data: bead PSF extraction, PCA, spatial regression | ⚠️ needs `pandas`, `pims`, `dask`, `seaborn` and bead data (not in repo; hard-coded paths) |
 | `notebooks/` | Presentation and exploration notebooks | ⚠️ legacy, not maintained |
 | `dead_code.py` | Graveyard | — |
 
@@ -71,8 +71,9 @@ The full table, with an explanation of why `iterative` equals `mean` here, is in
 
 - `scipy.matrix` → `numpy.matrix`
 - `np.NaN` → `np.nan`
+- `np.int` → `int`
 - the removed `sklearn` `Imputer` import was dropped
 - `loguniform` is now imported from `scipy.stats`
-- `interp2d` → a `LinearNDInterpolator` shim
+- `interp2d` → a linear/nearest shim with the same call shape. *Values differ*: it is linear inside the bead hull and nearest-bead outside, where `interp2d` extrapolated a spline.
 
 *They still use dense `H` and have not been re-run.*

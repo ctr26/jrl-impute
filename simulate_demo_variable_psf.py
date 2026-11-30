@@ -168,7 +168,7 @@ H_nuked[rows_to_nuke,:] = np.nan
 # plt.imshow(measurement_matrix)
 plt.imsave('./output/H_nuked.png', H_nuked)
 
-image_width,image_height = np.sqrt(measurement_matrix.shape).astype(np.int)
+image_width,image_height = np.sqrt(measurement_matrix.shape).astype(int)
 array_size_4d = [image_width,
                 image_height,
                 image_width,

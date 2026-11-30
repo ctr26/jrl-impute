@@ -37,9 +37,11 @@ flowchart LR
 | `y` | `N_p` | `astro_blur` / `astro_noisy` | Measured image, `y = Hᵀ x (+ noise)` |
 
 - **Transpose convention.** Rows of `H` are per-voxel PSFs, which is the natural layout for imputation (one sample per row). The forward operator is therefore `A = Hᵀ`.
-  - The original script passed `H` itself to RL. That is only correct for a symmetric PSF.
+  - The original script passed `H` itself to RL. That is wrong for an asymmetric PSF. Even for the boxcar it wasn't exact at the borders: the old `H` used `ndimage.convolve` (reflect boundary), but the blur used zero-padded `conv2`.
   - `test_forward_model_matches_conv2_for_asymmetric_psf` checks that `Hᵀx == conv2(x, psf, 'same')` exactly.
 - **Sparse `H`.** The old dense `H` at `scale=4` was 16384² float64, about **2 GB**. CSR storage costs `O(N_v · k²)`.
+  - The entries are built directly from patch offsets (tap *m* of voxel *q* lands on pixel `q + m − (k−1)//2`, as in `conv2 'same'`). Build time is therefore also `O(N_v · k²)`: 0.01 s at 128², where the old per-voxel `conv2` loop took about 11 s.
+  - Tests check this against `conv2` for PSF sizes 1–5 and for per-voxel patches.
 
 ## Spatially varying PSF (`--variable-psf`)
 
@@ -67,6 +69,8 @@ The original script set whole rows of the pixel-space `H` to NaN and ran `Simple
   1. Impute the PSF **patch** table `P`, where rows are directly comparable PSFs, centred.
   2. Append the voxel coordinates `(row, col)/max(shape)` as **always-observed** features. This breaks the symmetry above, so position-aware imputers can interpolate between beads.
   3. Project the imputed patches back onto PSFs: clip to `≥ 0`, renormalise to sum 1.
+     - A row with nothing left after clipping falls back to the mean bead PSF.
+     - `beads` must lie in `[1, N_v − 1]`.
 - This matches the direction of the later work: `psf_window_volume` in `simulate_demo_variable_psf.py`, and bead cropping + PCA in `airy_get_psf.py`.
 
 ## Imputers
@@ -75,7 +79,15 @@ The original script set whole rows of the pixel-space `H` to NaN and ran `Simple
 |---|---|---|---|
 | `mean` | `SimpleImputer` | no | Mean PSF everywhere. Exact for an invariant PSF. |
 | `knn` (default) | `KNNImputer(k=5, distance-weighted)` | yes (only observed features of nuked rows) | Inverse-distance blend of nearby beads |
-| `iterative` | `IterativeImputer` (BayesianRidge) | yes, linearly | Linear in `(row, col)`, so it can't represent a radial `σ(r)` and falls back to roughly the mean |
+| `iterative` | `IterativeImputer` (BayesianRidge, `min_value=0`) | yes, linearly | Close to `mean` (see below) |
+
+### Why `iterative` ends up close to `mean`
+
+1. **Uninformative predictors.** For a nuked row, every PSF-column predictor starts at its column mean. A ridge fit with an intercept predicts the target's mean at the predictor centroid, so the PSF columns contribute almost nothing.
+2. **The coordinate terms can't help.** Only the two coordinate terms can move the prediction, and they enter *linearly*.
+   - For the radial `σ(r)` used here, the best linear fit in `(row, col)` is ≈ 0 by symmetry.
+   - PSF pixel values are also non-linear in `σ`.
+3. **Even a linear width barely helps.** Making `σ` exactly linear in the column coordinate improved `iterative` only slightly: PSF RMSE 0.0139, against 0.0171 for `mean` and 0.0036 for `knn` (64×64, 100 beads).
 
 ## Results
 
@@ -92,11 +104,12 @@ Command: `python simulate_demo.py [--variable-psf] --imputer …`. Settings: 64�
 
 - **Invariant PSF**: imputation is trivially exact, so `H̃ = H`.
 - **Variable PSF**:
-  - Position-aware `knn` recovers about 92 % of the SSIM gap between the mean-PSF baseline and the oracle `H`: (0.836 − 0.818) / (0.838 − 0.818).
-  - `iterative` matches `mean` exactly, as predicted.
+  - Position-aware `knn` recovers about **94 %** of the SSIM gap between the mean-PSF baseline and the oracle `H`: (0.83642 − 0.81819) / (0.83764 − 0.81819).
+  - `iterative` agrees with `mean` to 4 decimal places. Its PSF tables differ by ≤ 2.3e-5.
 - *Caveats*:
   - These are single-seed numbers on a small image.
-  - With the boxcar PSF, Poisson noise dominates the blur, so RL gains little over the noisy input.
+  - **Noise model mismatch.** The noise is `(Poisson(25) − 10)/255`. That is *additive and independent of the signal*, with a +0.059 DC offset, so it is not the Poisson noise RL assumes. RL runs with `β = 0`.
+  - With the boxcar PSF this noise dominates the blur, so RL gains little over the noisy input.
   - Treat these results as a sanity check, not a benchmark.
 
 ## Open directions
@@ -105,3 +118,4 @@ Command: `python simulate_demo.py [--variable-psf] --imputer …`. Settings: 64�
 - **Low-rank completion**: PCA of the patches, then interpolate the PC weights, as in `airy_get_psf.py`.
 - **3D**: the real data are z-stacks (`airy_get_psf.py`, `psf_window = [60, 20, 20]`).
 - **Multi-seed sweeps**: report mean ± sd over seeds and bead counts.
+- **Signal-dependent noise**: simulate Poisson noise on the signal (`rng.poisson(photons · y) / photons`), or pass the offset to RL as `beta`.

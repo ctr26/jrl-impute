@@ -264,13 +264,21 @@ sns.scatterplot(x=x_list, y=y_list, hue=pc_weights[0])
 # xy_coords[:,0], xy_coords[:,1], pc_weights
 # %%
 
-from scipy.interpolate import LinearNDInterpolator
+from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
-# scipy.interpolate.interp2d was removed (scipy 1.14); same call shape:
-# f(x_coords, y_coords) -> array [len(y_coords), len(x_coords)], NaN outside the bead hull.
-_f_lin = LinearNDInterpolator(np.c_[x_list, y_list], pc_weights[0])
+# scipy.interpolate.interp2d was removed (scipy 1.14). Same call shape,
+# f(x_coords, y_coords) -> array [len(y_coords), len(x_coords)], but NOT the same
+# values: linear inside the bead hull, nearest-bead outside it (interp2d fitted a
+# bisplrep spline and extrapolated). Beads sharing (x, y) at different z collapse.
+_xy = np.c_[x_list, y_list]
+_f_lin = LinearNDInterpolator(_xy, pc_weights[0])
+_f_near = NearestNDInterpolator(_xy, pc_weights[0])
 def f(xq, yq):
-    return _f_lin(*np.meshgrid(xq, yq))
+    XX, YY = np.meshgrid(xq, yq)
+    out = _f_lin(XX, YY)
+    hole = np.isnan(out)
+    out[hole] = _f_near(XX[hole], YY[hole])
+    return out
 plt.hist(pc_weights[0])
 plt.show()
 # x_coords = np.arange(min(x_list), max(x_list) + 1)

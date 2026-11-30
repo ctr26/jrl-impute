@@ -15,8 +15,16 @@
   - Impute in **patch space** with voxel coordinates, not in pixel-space `H`. Reason: fully missing rows all get the same value — see the proposition in [method.md](method.md#why-impute-in-patch-space-not-pixel-space).
   - The forward operator is `Hᵀ`, not `H`.
   - RL normalisation is `Aᵀ1`, not `Aᵀ1 + 1`. Reason: the `+1` halves the output — see [richardson_lucy.md](richardson_lucy.md#lemma-2--the-old-aᵀ1--1-normalisation-shrinks-the-solution).
-  - Default image is 64×64 (`--scale 8`), so the demo runs in about 10 s. The old dense `H` at `scale=4` was about 2 GB.
+  - Default image is 64×64 (`--scale 8`), so the demo runs in about 4–7 s. The old dense `H` at `scale=4` was about 2 GB.
   - Legacy scripts got import fixes only. Keras-dependent code was left as is.
+- **Adversarial review** (subagent): 12 findings, all addressed in a follow-up commit.
+  - Tests did not catch an `H` vs `Hᵀ` swap in `deconvolve`. A mutation-checked test now does.
+  - The `interp2d` shim returned NaN outside the bead hull. It now falls back to the nearest bead.
+  - Missed `np.int`.
+  - Zero-sum guard and `beads` validation added.
+  - Overstated doc claims corrected: `iterative` vs `mean`, the 92 % figure (now 94 %), Lemma 2 convergence, and the noise model.
+  - The `H` build was O(N_v²) in time; it is now vectorised (11 s → 0.01 s at 128²).
+  - Verified correct by the reviewer: the forward model, the proofs, every table number, the `beta`/`sigmaSq` semantics, and the legacy import swaps.
 - **Open questions for Craig**:
   - Real bead data: where does it live now? The paths in `airy_get_psf.py` point at `~/+projects/2019_jrl/...`.
   - Next step: try better spatial regressors on the simulated data, or port the patch-space pipeline to the bead z-stacks?

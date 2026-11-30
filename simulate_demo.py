@@ -1,3 +1,4 @@
+"""Simulate RL deconvolution with a PSF measured at a few beads and imputed elsewhere."""
 # Can use Richardson Lucy to deconvolve with a spatially varying PSF
 # 1) Use spatially invariant PSF for RL on skimage image
 # 2) Use spatially varying PSF for RL on skimage
@@ -41,7 +42,8 @@ import richardson_lucy
 IMPUTERS = {
     "mean": lambda: SimpleImputer(missing_values=np.nan, strategy="mean"),
     "knn": lambda: KNNImputer(missing_values=np.nan, n_neighbors=5, weights="distance"),
-    "iterative": lambda: IterativeImputer(missing_values=np.nan, max_iter=10, random_state=0),
+    "iterative": lambda: IterativeImputer(missing_values=np.nan, max_iter=10,
+                                          min_value=0, random_state=0),
 }
 
 # %% PSF models
@@ -89,18 +91,16 @@ def build_measurement_matrix(shape, patches):
     conv2(x, psf, 'same') when every patch is the same psf.
     """
     k = int(np.sqrt(patches.shape[1]))
-    rows, cols, vals = [], [], []
-    for i in range(np.prod(shape)):
-        delta_image = np.zeros(shape)
-        delta_image[np.unravel_index(i, shape)] = 1
-        delta_PSF = conv2(delta_image, patches[i].reshape(k, k), "same").ravel()
-        nz = np.flatnonzero(delta_PSF)
-        rows.append(np.full(nz.size, i))
-        cols.append(nz)
-        vals.append(delta_PSF[nz])
-    N = np.prod(shape)
-    return scipy.sparse.csr_matrix(
-        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(N, N))
+    N = int(np.prod(shape))
+    # conv2 'same' puts kernel tap m of a delta at q onto pixel q + m - (k-1)//2
+    vr, vc = np.unravel_index(np.arange(N), shape)
+    mr, mc = np.unravel_index(np.arange(k * k), (k, k))
+    pr = vr[:, None] + mr[None, :] - (k - 1) // 2
+    pc = vc[:, None] + mc[None, :] - (k - 1) // 2
+    keep = (pr >= 0) & (pr < shape[0]) & (pc >= 0) & (pc < shape[1]) & (patches != 0)
+    rows = np.broadcast_to(np.arange(N)[:, None], keep.shape)[keep]
+    cols = np.ravel_multi_index((pr[keep], pc[keep]), shape)
+    return scipy.sparse.csr_matrix((patches[keep], (rows, cols)), shape=(N, N))
 
 
 def deconvolve(H, measured, shape, max_iter, verbose=False):
@@ -119,6 +119,8 @@ def nuke_and_impute(patches, shape, beads, method, rng):
     position-aware imputers (knn, iterative) can use them.
     """
     N_v = patches.shape[0]
+    if not 1 <= beads < N_v:
+        raise ValueError(f"beads must be in [1, {N_v - 1}], got {beads}")
     beads_idx = rng.choice(N_v, size=beads, replace=False)
     rows_to_nuke = np.setdiff1d(np.arange(N_v), beads_idx)
     coords = np.stack(np.unravel_index(np.arange(N_v), shape), axis=1).astype(float)
@@ -130,7 +132,12 @@ def nuke_and_impute(patches, shape, beads, method, rng):
     P_fixed = imp.fit_transform(np.hstack([coords, P_nuked]))[:, 2:]
     # PSFs are non-negative and sum to one
     P_fixed = np.clip(P_fixed, 0, None)
-    P_fixed /= P_fixed.sum(axis=1, keepdims=True)
+    total = P_fixed.sum(axis=1)
+    dead = total <= 0
+    if dead.any():  # nothing left after clipping: fall back to the mean bead PSF
+        P_fixed[dead] = patches[beads_idx].mean(axis=0)
+        total[dead] = P_fixed[dead].sum(axis=1)
+    P_fixed /= total[:, None]
     return P_nuked, P_fixed, rows_to_nuke
 
 
