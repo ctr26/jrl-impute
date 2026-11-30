@@ -19,7 +19,7 @@ flowchart LR
     B --> C[H = build_measurement_matrix]
     C -->|y = Hᵀx + noise| D[Noisy image]
     B --> E[Keep `beads` rows<br/>NaN the rest]
-    E --> F[Impute<br/>mean / knn / iterative<br/>+ voxel coords]
+    E --> F[Impute from voxel coords<br/>mean / knn / iterative /<br/>poly / rbf / pca_rbf / gp]
     F --> G[H̃ from imputed P̃]
     D --> R1[RL with H]
     C --> R1
@@ -87,7 +87,7 @@ Every nuked row has only its coordinates observed. So, apart from the sklearn im
 | `poly` | cubic `PolynomialFeatures` + `Ridge(α=1e-3)` | yes | Smooth global fit; can't follow the cone-shaped `σ ∝ r` at the centre |
 | `rbf` | `scipy.interpolate.RBFInterpolator`, thin-plate spline | yes | Exact at beads, smooth in between |
 | `pca_rbf` | PCA (5 PCs) of bead patches, then RBF on the PC scores | yes | The `airy_get_psf.py` idea. ≈ `rbf` (Lemma below) |
-| `gp` | `GaussianProcessRegressor`, `C·RBF(ℓ ∈ [0.05, 5]) + White` | yes | ℓ is in field widths. *Unbounded, ℓ collapsed to about 1e-5 and the GP predicted the mean.* |
+| `gp` | `GaussianProcessRegressor`, `C·RBF(ℓ) + White`, 2 optimiser restarts | yes | ℓ is in field widths; fitted ℓ ≈ 0.1–0.2 (below) |
 
 After imputing, every method's patches are projected back onto valid PSFs: clipped to `≥ 0`, renormalised to sum 1, with a mean-bead-PSF fallback for rows that sum to zero.
 
@@ -98,6 +98,20 @@ After imputing, every method's patches are projected back onto valid PSFs: clipp
    - For the radial `σ(r)` used here, the best linear fit in `(row, col)` is ≈ 0 by symmetry.
    - PSF pixel values are also non-linear in `σ`.
 3. **Even a linear width barely helps.** Making `σ` exactly linear in the column coordinate improved `iterative` only slightly: PSF RMSE 0.0139, against 0.0171 for `mean` and 0.0036 for `knn` (64×64, 100 beads).
+
+### GP initialisation
+
+- With the white-noise term started at 1e-6, the optimiser stopped at sklearn's default lower bound ℓ = 1e-5, and the GP predicted the mean everywhere.
+- That was a poor local optimum, *not* the likelihood maximum. Log marginal likelihood (LML), collapsed fit vs a good fit, seed 0:
+
+  | beads | collapsed | good fit |
+  |---|---|---|
+  | 25 | −1738 | −769 |
+  | 100 | −6953 | 4156 |
+  | 400 | −27811 | 33888 |
+
+- **Fix**: start the noise at 1e-3. That alone reaches ℓ = 0.178 / 0.187 / 0.097 at 25 / 100 / 400 beads, the same optimum the restarts find.
+- `n_restarts_optimizer=2` guards against other local optima. Starting from ℓ = 0.1 can land at LML 3108.
 
 ### Lemma — `pca_rbf` is `rbf` projected onto the PCA subspace
 
@@ -115,27 +129,42 @@ Then `pca_rbf(q) = μ + (R[P](q) − μ) V Vᵀ`.
 3. Because `R` reproduces constants, `R[P − 1μᵀ] = R[P] − 1μᵀ`.
 4. The inverse transform adds `μ` back after multiplying by `Vᵀ`. ∎
 
-**Consequence.** `pca_rbf` can only differ from `rbf` by the bead-patch variance outside the 5 PCs. In the sweep the relative difference is ≤ 0.1 % (RMSE).
+**Consequences.**
 
+- **The gap.** `rbf(q) − pca_rbf(q) = (I − VVᵀ)(R[P](q) − μ)`: the component of the interpolated deviation outside the PC subspace.
+  - Writing `R[P](q) − μ = Σᵢ wᵢ(q)(Pᵢ − μ)` with cardinal weights `wᵢ(q)` shows it is a weighted sum of the beads' out-of-subspace residuals.
+  - The weights can be large when extrapolating, so the gap is *not* bounded by the residual variance alone.
+  - In the sweep it is ≤ 0.1 % (relative RMSE).
+- **Exact equality for ≤ 6 beads.** There, `n_components = beads − 1` spans every centred bead patch, so `pca_rbf ≡ rbf`.
 - Pinned by `test_pca_rbf_is_projection_of_rbf`.
 - *Low-rank only pays off as regularisation*: with noisy bead measurements, or with fewer components. That's an open direction.
 
 ### The "patchwork" effect
 
-Every imputer keeps the **true** PSF at the bead voxels. With a poor imputer, `H̃` becomes a patchwork: exact rows at scattered beads, wrong rows everywhere else. RL penalises this inconsistency, and the penalty grows with the number of beads.
+Every imputer keeps the **true** PSF at the bead voxels. With a poor imputer, `H̃` becomes a patchwork: exact rows at scattered beads, wrong rows everywhere else. RL penalises the row-to-row mismatch.
 
-Check (seed 0, 64×64), SSIM of RL:
+Check (seed 0, 64×64, single seed), SSIM of RL:
 
-| beads | mean PSF at every voxel | mean PSF + true PSF at beads (what `mean` does) |
-|---|---|---|
-| 25 | 0.8201 | 0.8203 |
-| 100 | 0.8226 | 0.8148 |
-| 400 | 0.8216 | 0.8010 |
+| beads | mean PSF at every voxel | mean + **true** PSF at beads (what `mean` does) | mean + **random other voxel's** PSF at beads |
+|---|---|---|---|
+| 25 | 0.8201 | 0.8203 | 0.8140 |
+| 100 | 0.8226 | 0.8148 | 0.8022 |
+| 400 | 0.8216 | 0.8010 | 0.7849 |
+| 1000 | — | 0.7797 | 0.7330 |
+| 2000 | — | 0.7862 | 0.6869 |
 
 The field-average PSF everywhere gives 0.8223.
 
-- **Why `mean` (≈ `iterative`) gets worse with more beads** in the sweep: this effect.
-- **Good imputers don't suffer from it**, because their neighbouring rows already agree with the beads.
+- **Mismatch, not wrongness, is the cause.**
+  - The *true* bead PSFs hurt, even though each one is individually correct.
+  - Random other-voxel PSFs hurt more, so the damage scales with how different each row is from its neighbours.
+- **The damage is local.** Measured by the independent adversarial review:
+  - Pixels at beads change about 7× more than far pixels.
+  - Central beads, whose true PSF is narrower than the mean, go dark (Δ ≈ −0.04).
+  - Copying bead and adjacent pixels back from the mean-only reconstruction recovers most of the loss at 100 beads: 0.8148 → 0.8198, against 0.8226.
+- **Range.** The penalty grows over the swept 25–400 beads, but it isn't monotone beyond that: 1000 beads is worse than 2000. At `N_v` beads it must return to the oracle.
+- **Effect on the sweep.** This is why `mean` ≈ `iterative` get *worse* with more beads.
+- *Hypothesis, not tested*: good imputers avoid the effect because their neighbouring rows already agree with the beads. The paired ΔSSIM of `rbf`/`gp` approaching 0 is consistent with that.
 
 ## Results
 
@@ -155,57 +184,84 @@ Command: `python simulate_demo.py [--variable-psf] --imputer …`. Settings: 64�
 
 ### Sweep: 7 imputers × 5 bead counts × 5 seeds
 
-Command: `python sweep.py --outdir docs/figures`, about 2.5 min.
+Command: `python sweep.py --outdir docs/figures`, about 3 min.
 
 - **Scene**: variable-PSF, 64×64, 30 RL iterations.
-- **Seeds**: each seed draws new noise. Bead locations come from `rng([seed, beads])` and are shared by every imputer.
-- **Output**: raw and summary CSVs in [`figures/`](figures/).
+- **Seeds**: each seed draws new noise.
+- **Beads**: locations come from `rng([seed, beads])` and are shared by every imputer. The bead sets for different counts are independent draws, not nested.
+- **Output**: CSVs, the tables below (`sweep_tables.md`, generated from the CSV) and the figure are in [`figures/`](figures/).
 
 ![Imputer sweep](figures/sweep.png)
 
-*Lines are means and bands ± 1 sd over the 5 seeds. Imputers whose means agree within 0.5 % share one line (`≈`); the tables below keep them separate.*
+*Left: geometric mean, band ×/÷ geometric sd. Right: SSIM minus the true-`H` SSIM of the same seed, which cancels the noise realisation every imputer shares. Imputers whose plotted means agree within 0.5 % share one line (`≈`); the tables keep them separate.*
 
-**PSF RMSE on imputed voxels** (mean ± sd, lower is better):
+**PSF RMSE on imputed voxels** (mean ± sd over seeds, lower is better):
 
 | imputer | 25 | 50 | 100 | 200 | 400 |
 |---|---|---|---|---|---|
 | mean | 0.01053 ± 0.00014 | 0.01058 ± 0.00013 | 0.01044 ± 0.00009 | 0.01040 ± 0.00004 | 0.01038 ± 0.00006 |
+| knn | 0.00596 ± 0.00076 | 0.00426 ± 0.00039 | 0.00284 ± 0.00055 | 0.00182 ± 0.00021 | 0.00124 ± 0.00021 |
 | iterative | 0.01054 ± 0.00014 | 0.01058 ± 0.00013 | 0.01044 ± 0.00009 | 0.01040 ± 0.00004 | 0.01038 ± 0.00006 |
 | poly | 0.00689 ± 0.00047 | 0.00605 ± 0.00010 | 0.00587 ± 0.00013 | 0.00568 ± 0.00003 | 0.00561 ± 0.00006 |
-| knn | 0.00596 ± 0.00076 | 0.00426 ± 0.00039 | 0.00284 ± 0.00055 | 0.00182 ± 0.00021 | 0.00124 ± 0.00021 |
-| gp | 0.00492 ± 0.00173 | 0.00214 ± 0.00101 | 0.00120 ± 0.00026 | 0.00056 ± 0.00005 | 0.00032 ± 0.00002 |
+| rbf | 0.00312 ± 0.00136 | 0.00166 ± 0.00065 | 0.00101 ± 0.00053 | 0.00051 ± 0.00020 | 0.00021 ± 0.00010 |
 | pca_rbf | 0.00312 ± 0.00136 | 0.00166 ± 0.00065 | 0.00101 ± 0.00053 | 0.00051 ± 0.00020 | 0.00021 ± 0.00010 |
-| **rbf** | **0.00312 ± 0.00136** | **0.00166 ± 0.00065** | **0.00101 ± 0.00053** | **0.00051 ± 0.00020** | **0.00021 ± 0.00010** |
+| gp | 0.00487 ± 0.00171 | 0.00191 ± 0.00051 | 0.00120 ± 0.00026 | 0.00060 ± 0.00004 | 0.00032 ± 0.00002 |
 
-**SSIM of RL with imputed `H̃`** (mean ± sd; RL with the true `H` scores 0.8350):
+**ΔSSIM vs true `H`, paired per seed** (mean ± sd; in brackets, the runs where the imputed `H` beat the oracle):
+
+| imputer | 25 | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|---|
+| mean | -0.0152 ± 0.0014 (0/5) | -0.0170 ± 0.0018 (0/5) | -0.0184 ± 0.0030 (0/5) | -0.0253 ± 0.0042 (0/5) | -0.0343 ± 0.0026 (0/5) |
+| knn | -0.0113 ± 0.0036 (0/5) | -0.0034 ± 0.0025 (1/5) | -0.0044 ± 0.0020 (0/5) | -0.0026 ± 0.0010 (0/5) | -0.0032 ± 0.0026 (1/5) |
+| iterative | -0.0153 ± 0.0014 (0/5) | -0.0170 ± 0.0018 (0/5) | -0.0184 ± 0.0030 (0/5) | -0.0253 ± 0.0042 (0/5) | -0.0343 ± 0.0026 (0/5) |
+| poly | -0.0240 ± 0.0070 (0/5) | -0.0130 ± 0.0047 (0/5) | -0.0141 ± 0.0023 (0/5) | -0.0156 ± 0.0015 (0/5) | -0.0175 ± 0.0026 (0/5) |
+| rbf | -0.0063 ± 0.0056 (0/5) | -0.0005 ± 0.0004 (0/5) | -0.0002 ± 0.0001 (0/5) | -0.0000 ± 0.0001 (1/5) | -0.0000 ± 0.0000 (3/5) |
+| pca_rbf | -0.0063 ± 0.0056 (0/5) | -0.0005 ± 0.0004 (0/5) | -0.0002 ± 0.0001 (0/5) | -0.0000 ± 0.0001 (1/5) | -0.0000 ± 0.0000 (3/5) |
+| gp | -0.0044 ± 0.0049 (1/5) | +0.0001 ± 0.0017 (2/5) | +0.0006 ± 0.0004 (5/5) | +0.0006 ± 0.0001 (5/5) | +0.0004 ± 0.0003 (5/5) |
+
+**Raw SSIM of RL with imputed `H̃`** (mean ± sd; RL with the true `H` scores 0.8350; the sd is mostly the noise realisation shared by all imputers):
 
 | imputer | 25 | 50 | 100 | 200 | 400 |
 |---|---|---|---|---|---|
 | mean | 0.8197 ± 0.0036 | 0.8180 ± 0.0034 | 0.8166 ± 0.0022 | 0.8097 ± 0.0041 | 0.8007 ± 0.0048 |
+| knn | 0.8236 ± 0.0067 | 0.8316 ± 0.0012 | 0.8306 ± 0.0040 | 0.8323 ± 0.0028 | 0.8318 ± 0.0042 |
 | iterative | 0.8197 ± 0.0036 | 0.8180 ± 0.0034 | 0.8166 ± 0.0022 | 0.8097 ± 0.0041 | 0.8007 ± 0.0048 |
 | poly | 0.8110 ± 0.0059 | 0.8220 ± 0.0045 | 0.8209 ± 0.0043 | 0.8194 ± 0.0034 | 0.8175 ± 0.0057 |
-| knn | 0.8236 ± 0.0067 | 0.8316 ± 0.0012 | 0.8306 ± 0.0040 | 0.8323 ± 0.0028 | 0.8318 ± 0.0042 |
-| pca_rbf | 0.8287 ± 0.0060 | 0.8345 ± 0.0033 | 0.8348 ± 0.0033 | 0.8350 ± 0.0033 | 0.8350 ± 0.0033 |
 | rbf | 0.8287 ± 0.0060 | 0.8345 ± 0.0033 | 0.8348 ± 0.0033 | 0.8350 ± 0.0033 | 0.8350 ± 0.0033 |
-| gp | 0.8304 ± 0.0063 | 0.8354 ± 0.0042 | 0.8356 ± 0.0035 | 0.8356 ± 0.0034 | 0.8354 ± 0.0032 |
+| pca_rbf | 0.8287 ± 0.0060 | 0.8345 ± 0.0033 | 0.8348 ± 0.0033 | 0.8350 ± 0.0033 | 0.8350 ± 0.0033 |
+| gp | 0.8306 ± 0.0062 | 0.8351 ± 0.0045 | 0.8356 ± 0.0035 | 0.8356 ± 0.0034 | 0.8354 ± 0.0032 |
 
-**Mean time per imputation** (64×64, averaged over bead counts):
+**Mean time per imputation, s** (64×64):
 
-| imputer | poly | mean | rbf | pca_rbf | iterative | gp | knn |
-|---|---|---|---|---|---|---|---|
-| time | 0.011 s | 0.014 s | 0.025 s | 0.054 s | 0.39 s | 1.3 s | 3.6 s |
+| imputer | 25 | 50 | 100 | 200 | 400 |
+|---|---|---|---|---|---|
+| mean | 0.010 | 0.010 | 0.014 | 0.015 | 0.018 |
+| knn | 3.042 | 3.291 | 3.497 | 3.810 | 4.571 |
+| iterative | 1.037 | 0.249 | 0.229 | 0.209 | 0.280 |
+| poly | 0.008 | 0.008 | 0.011 | 0.008 | 0.012 |
+| rbf | 0.005 | 0.009 | 0.016 | 0.017 | 0.066 |
+| pca_rbf | 0.007 | 0.023 | 0.035 | 0.059 | 0.060 |
+| gp | 0.180 | 0.271 | 0.543 | 1.741 | 9.380 |
 
 **Reading.**
 
 - **`rbf` is the best PSF estimator at every bead count.**
   - At 100 beads its RMSE is 2.8× lower than `knn` and 10× lower than `mean`. At 400 beads it is 6× lower than `knn`.
   - It is also among the fastest.
-- **`gp` is second on RMSE** and slightly ahead on SSIM, but within 1 sd of `rbf`.
-  - *Its SSIM edges past the true-`H` oracle (0.8356 vs 0.8350), also within 1 sd.* RL stopped at 30 iterations isn't the likelihood optimum, so a slightly smoothed `H̃` can act as mild regularisation. That is not evidence that `gp` beats the truth.
-- **SSIM saturates by about 50 beads** for `rbf`, `pca_rbf` and `gp`: within 0.001 of the oracle, which is about 1.2 % of voxels measured. Beyond that, a better PSF doesn't improve the image at this noise level.
-- **`knn` keeps improving its RMSE**, but its SSIM plateaus about 0.003 below the oracle.
-- **`poly` plateaus** at RMSE ≈ 0.0056: a cubic in `(row, col)` can't follow `σ ∝ r`, which has a kink at the centre. With 25 beads it overfits, giving the lowest SSIM.
+- **`gp` is second on PSF RMSE, but best on SSIM.**
+  - At ≥ 100 beads its paired ΔSSIM vs the true `H` is **positive in 15/15 runs** (+0.0004 to +0.0006 mean). That is a small but systematic edge over the oracle, not noise.
+  - It is *not* evidence that `gp` recovers the PSF better than the truth: its PSF RMSE is higher than `rbf`.
+  - *Untested hypothesis*: RL stopped at 30 iterations isn't the likelihood optimum, so a slightly smoothed `H̃` acts as mild regularisation.
+- **SSIM saturates by about 50 beads** (≈ 1.2 % of voxels): paired ΔSSIM is within 0.001 of the oracle for `rbf`, `pca_rbf` and `gp`. Beyond that, a better PSF doesn't improve the image at this noise level.
+- **`knn` keeps improving its RMSE**, but its ΔSSIM plateaus at about −0.003.
+- **`poly` plateaus** at RMSE ≈ 0.0056: a cubic in `(row, col)` can't follow `σ ∝ r`, which has a kink at the centre.
+  - At 25 beads its RMSE beats `mean` while its SSIM is worse.
+  - *Untested hypothesis*: localised errors, e.g. extrapolation outside the bead hull, which pooled RMSE hides.
 - **`mean` ≈ `iterative` gets *worse* with more beads.** This is the patchwork effect above.
+- **Cost.**
+  - `gp` scales steeply with beads: 0.5 s at 100 beads, 9.4 s at 400.
+  - `knn` costs about 3–5 s at every count.
+  - `rbf` stays under 0.07 s.
 - *Caveats*:
   - The scene is small (64×64), the PSF model is a single radially symmetric Gaussian, and bead PSFs are measured noise-free.
   - **Noise model mismatch.** The image noise is `(Poisson(25) − 10)/255`. That is *additive and independent of the signal*, with a +0.059 DC offset, so it is not the Poisson noise RL assumes. RL runs with `β = 0`.

@@ -133,16 +133,38 @@ def test_run_smoke(tmp_path):
     assert (tmp_path / "psf_table.png").exists()
 
 
-def test_rbf_interpolates_beads_and_beats_knn():
+@pytest.mark.parametrize("method", list(sd.IMPUTERS))
+def test_bead_rows_survive_imputation(method):
+    # Measured PSFs must never be overwritten by the imputer
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=20, method=method,
+                                           rng=np.random.default_rng(0))
+    beads_idx = np.setdiff1d(np.arange(len(patches)), nuked)
+    np.testing.assert_allclose(P_fixed[beads_idx], patches[beads_idx], atol=1e-12)
+
+
+def test_rbf_beats_knn_on_average():
     shape = (32, 32)
     patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
 
-    def rmse(method):
+    def rmse(method, seed):
         _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=60, method=method,
-                                               rng=np.random.default_rng(0))
+                                               rng=np.random.default_rng(seed))
         return np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))
 
-    assert rmse("rbf") < 0.5 * rmse("knn")
+    seeds = range(3)
+    assert np.mean([rmse("rbf", s) for s in seeds]) < 0.7 * np.mean([rmse("knn", s) for s in seeds])
+
+
+@pytest.mark.parametrize("method", ["rbf", "pca_rbf"])
+def test_rbf_falls_back_to_mean_with_too_few_beads(method):
+    shape = (8, 8)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=3))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=2, method=method,
+                                           rng=np.random.default_rng(0))
+    beads_idx = np.setdiff1d(np.arange(len(patches)), nuked)
+    np.testing.assert_allclose(P_fixed[nuked], np.tile(patches[beads_idx].mean(0), (len(nuked), 1)))
 
 
 def test_pca_rbf_is_projection_of_rbf():
@@ -163,13 +185,15 @@ def test_sweep_smoke(tmp_path):
     summary = sweep.main(["--seeds", "1", "--beads", "20", "40", "--imputers", "mean", "rbf",
                           "--max-iter", "3", "--outdir", str(tmp_path)])
     assert set(summary.imputer) == {"mean", "rbf"} and len(summary) == 4
-    for name in ("sweep_raw.csv", "sweep_summary.csv", "sweep.png"):
+    for name in ("sweep_raw.csv", "sweep_summary.csv", "sweep_tables.md", "sweep.png"):
         assert (tmp_path / name).exists()
 
 
 def test_merge_identical_groups_only_coinciding_series():
     import pandas as pd
     import sweep
-    rows = [dict(imputer=m, beads=b, psf_rmse_mean=v, ssim_mean=v)
-            for m, v in [("a", 1.0), ("b", 1.001), ("c", 2.0)] for b in (10, 20)]
-    assert sweep.merge_identical(pd.DataFrame(rows), ["a", "b", "c"]) == [["a", "b"], ["c"]]
+    names = list(sd.IMPUTERS)[:3]
+    rows = [dict(imputer=m, beads=b, psf_rmse_gmean=v, ssim_mean=v)
+            for m, v in zip(names, [1.0, 1.001, 2.0]) for b in (10, 20)]
+    # passed in reverse: grouping and order still follow IMPUTERS
+    assert sweep.merge_identical(pd.DataFrame(rows), names[::-1]) == [names[:2], names[2:]]

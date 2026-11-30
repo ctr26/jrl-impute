@@ -34,5 +34,11 @@
   - Headline: `rbf` is the best PSF estimator, and SSIM saturates by about 50 beads.
   - Found and documented the patchwork effect, and the `pca_rbf` ≈ `rbf` lemma.
   - The GP needed a bounded length scale; unbounded, ℓ collapsed to about 1e-5.
+- **Second adversarial review** (imputer sweep): 12 findings, all addressed.
+  - **GP diagnosis was wrong.** The collapse was an optimiser trap caused by a 1e-6 noise start, not the likelihood optimum. Fixed with a 1e-3 start plus restarts; the LML values were verified.
+  - **SSIM is now reported paired per seed.** `gp` beats the oracle in 15/15 runs at ≥ 100 beads. Systematic; the cause is an untested hypothesis.
+  - **Tests added**: bead rows survive every imputer (mutation-checked), and the `rbf` fallback for fewer than 3 beads works.
+  - **Patchwork effect**: controls reproduced (random-voxel PSFs, 1000 and 2000 beads). It is local and non-monotone beyond the swept range.
+  - Markdown tables are now generated from the CSV (`sweep_tables.md`).
 - **Open questions for Craig**:
   - Which harder simulated case next: noisy bead PSFs, anisotropic or Airy PSFs, bead placement, or larger fields? Candidates are listed in [method.md](method.md#open-directions).

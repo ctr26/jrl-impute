@@ -29,8 +29,8 @@ python simulate_demo.py                                  # invariant 3×3 boxcar
 python simulate_demo.py --variable-psf --imputer knn     # Gaussian PSF widening with radius
 python simulate_demo.py --variable-psf --imputer rbf     # best imputer in the sweep
 python simulate_demo.py --help                           # scale, beads, imputer, iterations, seed…
-python sweep.py --outdir docs/figures                    # 7 imputers × 5 bead counts × 5 seeds, ~2.5 min
-python -m pytest                                         # 21 tests, ~6 s
+python sweep.py --outdir docs/figures                    # 7 imputers × 5 bead counts × 5 seeds, ~3 min
+python -m pytest                                         # 30 tests, ~6 s
 ```
 
 - **Outputs** go to `output/`. It is git-ignored, apart from two legacy figures that were already committed (`H_fixed.png`, `H_nuked.png`); the demo doesn't overwrite them.
@@ -44,17 +44,21 @@ python -m pytest                                         # 21 tests, ~6 s
 
 ![Imputer sweep](docs/figures/sweep.png)
 
-| imputer | PSF RMSE @ 100 beads | SSIM @ 100 beads | time / imputation |
+All columns are at **100 beads**. ΔSSIM is SSIM minus the true-`H` SSIM of the same seed, given as mean ± sd with the number of runs that beat the oracle in brackets.
+
+| imputer | PSF RMSE | ΔSSIM vs true `H` | time / imputation |
 |---|---|---|---|
-| mean ≈ iterative | 0.0104 ± 0.0001 | 0.817 ± 0.002 | 0.01 / 0.4 s |
-| poly | 0.0059 ± 0.0001 | 0.821 ± 0.004 | 0.01 s |
-| knn | 0.0028 ± 0.0006 | 0.831 ± 0.004 | 3.6 s |
-| gp | 0.0012 ± 0.0003 | 0.836 ± 0.004 | 1.3 s |
-| **rbf ≈ pca_rbf** | **0.0010 ± 0.0005** | 0.835 ± 0.003 | 0.03 s |
-| *true `H` (oracle)* | 0 | 0.835 | — |
+| mean | 0.0104 ± 0.0001 | −0.018 ± 0.003 (0/5) | 0.014 s |
+| iterative | 0.0104 ± 0.0001 | −0.018 ± 0.003 (0/5) | 0.23 s |
+| poly | 0.0059 ± 0.0001 | −0.014 ± 0.002 (0/5) | 0.011 s |
+| knn | 0.0028 ± 0.0006 | −0.004 ± 0.002 (0/5) | 3.5 s |
+| gp | 0.0012 ± 0.0003 | **+0.0006 ± 0.0004 (5/5)** | 0.54 s |
+| pca_rbf | 0.0010 ± 0.0005 | −0.0002 ± 0.0001 (0/5) | 0.035 s |
+| **rbf** | **0.0010 ± 0.0005** | −0.0002 ± 0.0001 (0/5) | 0.016 s |
 
 - **`rbf`** (thin-plate spline over the field) gives the lowest PSF error at every bead count, and it's fast.
-- **Image quality saturates** at about 50 beads (≈ 1.2 % of voxels): beyond that, `rbf` and `gp` sit within 0.001 SSIM of RL with the true `H`.
+- **`gp`** gives the best image. At ≥ 100 beads it edges past RL with the true `H` in 15/15 paired runs (by about +0.0005 SSIM); its PSF error is higher than `rbf`'s.
+- **Image quality saturates** at about 50 beads (≈ 1.2 % of voxels): beyond that, `rbf` and `gp` sit within 0.001 SSIM of the true `H`.
 - **Poor imputers get *worse* with more beads**: a "patchwork" `H` of exact bead rows among wrong rows hurts RL. See the [method doc](docs/method.md#the-patchwork-effect).
 
 ## Docs
@@ -72,7 +76,7 @@ python -m pytest                                         # 21 tests, ~6 s
 | `simulate_demo.py` | Main demo: simulate → impute → deconvolve → score | ✅ tested |
 | `sweep.py` | Imputer × bead-count × seed sweep → CSVs + figure | ✅ tested |
 | `richardson_lucy.py` | Matrix RL solver (RestoreTools port) | ✅ tested |
-| `docs/figures/` | Committed sweep outputs (`sweep.png`, `sweep_summary.csv`, `sweep_raw.csv`) | — |
+| `docs/figures/` | Committed sweep outputs (`sweep.png`, `sweep_tables.md`, `sweep_summary.csv`, `sweep_raw.csv`) | — |
 | `tests/test_core.py` | Forward model and `Hᵀ` convention, RL scale, imputation validity, smoke runs | ✅ |
 | `simulate_demo_variable_psf.py`, `_simulate_demo_variable_psf.py` | Earlier variable-PSF explorations, NN regressors | ⚠️ need Keras 2.x (`keras.wrappers.scikit_learn`) |
 | `nn_model.py` | Keras PSF models | ⚠️ needs Keras 2.x |

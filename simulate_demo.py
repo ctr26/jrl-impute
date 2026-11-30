@@ -72,10 +72,20 @@ class RBFRegressor:
         self.kernel, self.smoothing = kernel, smoothing
 
     def fit(self, coords, P):
-        self.f = RBFInterpolator(coords, P, kernel=self.kernel, smoothing=self.smoothing)
+        # The TPS carries a degree-1 polynomial: it needs >= 3 non-collinear
+        # points. Otherwise fall back to the mean patch.
+        self.f, self.const = None, P.mean(axis=0)
+        if len(coords) >= 3:
+            try:
+                self.f = RBFInterpolator(coords, P, kernel=self.kernel,
+                                         smoothing=self.smoothing)
+            except np.linalg.LinAlgError:
+                pass
         return self
 
     def predict(self, coords):
+        if self.f is None:
+            return np.tile(self.const, (len(coords), 1))
         return self.f(coords)
 
 
@@ -95,11 +105,12 @@ class PCARegressor:
 
 
 def gp_regressor():
-    # Length scale in field widths. Unbounded, the marginal-likelihood optimum
-    # collapsed to ~1e-5 and the GP predicted the mean everywhere.
-    kernel = (ConstantKernel(1.0) * RBF(length_scale=0.3, length_scale_bounds=(0.05, 5))
-              + WhiteKernel(1e-6, (1e-10, 1e-2)))
-    return GaussianProcessRegressor(kernel=kernel, normalize_y=True, random_state=0)
+    # Length scale in field widths. Starting the noise at 1e-6 trapped the
+    # optimiser at sklearn's default lower bound (l = 1e-5, a poor local optimum
+    # that predicts the mean); a 1e-3 start plus restarts finds l ~ 0.1-0.2.
+    kernel = ConstantKernel(1.0) * RBF(length_scale=0.3) + WhiteKernel(1e-3, (1e-10, 1e-1))
+    return GaussianProcessRegressor(kernel=kernel, normalize_y=True,
+                                    n_restarts_optimizer=2, random_state=0)
 
 
 IMPUTERS = {
@@ -183,7 +194,7 @@ def nuke_and_impute(patches, shape, beads, method, rng):
     """Keep `beads` random rows of the PSF table, NaN the rest, impute them.
 
     Voxel (row, col) coordinates are appended as always-observed features so
-    position-aware imputers (knn, iterative) can use them.
+    position-aware imputers (everything except mean) can use them.
     """
     N_v = patches.shape[0]
     if not 1 <= beads < N_v:
