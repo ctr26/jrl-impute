@@ -8,30 +8,32 @@
 #
 # __END_LICENSE__
 
-import numpy as np
 import time
-from scipy import matrix
-from scipy.sparse.linalg.interface import LinearOperator
+
+import numpy as np
+from scipy.sparse.linalg import aslinearoperator
 
 # from lflib.lightfield import LightField
 # from lflib.imageio import save_image
 # from lflib.linear_operators import LightFieldOperator, RegularizedNormalEquationLightFieldOperator
 
 # ----------------------------------------------------------------------------------------
-#                            CONJUGATE GRADIENT SOLVER
+#                            RICHARDSON-LUCY SOLVER
 # ----------------------------------------------------------------------------------------
 
-def matrix_reconstruction(A, b, x0 = None,
-                                   Rtol = 1e-6, NE_Rtol = 1e-6, max_iter = 100,
-                                   sigmaSq = 0.0, beta = 0.0):
+def matrix_reconstruction(A, b, x0=None,
+                          Rtol=1e-6, NE_Rtol=1e-6, max_iter=100,
+                          sigmaSq=0.0, beta=0.0, verbose=True):
     '''
     Richardson-Lucy algorithm
 
     Ported from the RestoreTools MATLAB package available at:
     http://www.mathcs.emory.edu/~nagy/RestoreTools/
 
-    Input: A  -  object defining the coefficient matrix.
-           b  -  Right hand side vector.
+    Input: A  -  forward operator, [ nrays x nvoxels ]. Anything
+                 scipy.sparse.linalg.aslinearoperator accepts (dense array,
+                 sparse matrix, LinearOperator).
+           b  -  Right hand side vector (any shape, flattened to nrays).
 
      Optional Intputs:
 
@@ -46,10 +48,11 @@ def matrix_reconstruction(A, b, x0 = None,
                      default is 1e-6
            NE_Rtol - stopping tolerance for the relative residual,
                      norm(A.T*b - A.T*A*x)/norm(A.T*b)
-                     default is 1e-6
+                     default is 1e-6 (currently unused, see below)
+           verbose - print per-iteration residuals
 
     Output:
-          x  -  solution
+          x  -  solution, 1-D float32 array of length nvoxels
 
     Original MATLAB code by J. Nagy, August, 2011
 
@@ -64,58 +67,58 @@ def matrix_reconstruction(A, b, x0 = None,
         "Computational Methods for Inverse Problems",
         SIAM, Philadelphia, PA, 2002
 
-
+    See docs/richardson_lucy.md for the update rule and why the
+    normalisation is A.T*1 (not A.T*1 + 1).
     '''
 
-    # The A operator represents a large, sparse matrix that has dimensions [ nrays x nvoxels ]
-
+    A = aslinearoperator(A)
     nrays = A.shape[0]
     nvoxels = A.shape[1]
+    b = np.asarray(b, dtype=np.float64).ravel()
 
     # Pre-compute some values for use in stopping criteria below
     b_norm = np.linalg.norm(b)
     trAb = A.rmatvec(b)
-    trAb_norm = np.linalg.norm(trAb)
     # Start the optimization from the initial volume of a focal stack.
-    if x0 != None:
-        x = x0
+    if x0 is not None:
+        x = np.asarray(x0, dtype=np.float64).ravel()
     else:
         x = trAb
 
-    Rnrm = np.zeros(max_iter+1);
-    Xnrm = np.zeros(max_iter+1);
-    NE_Rnrm = np.zeros(max_iter+1);
+    Rnrm = np.zeros(max_iter+1)
+    Xnrm = np.zeros(max_iter+1)
+    NE_Rnrm = np.zeros(max_iter+1)
 
     eps = np.spacing(1)
-    tau = np.sqrt(eps);
-    sigsq = tau;
+    tau = np.sqrt(eps)
+    sigsq = tau
     minx = x.min()
 
     # If initial guess has negative values, compensate
     if minx < 0:
-        x = x - min(0,minx) + sigsq;
+        x = x - min(0, minx) + sigsq
 
-    normalization = A.rmatvec(np.ones(nrays)) + 1
-    print(normalization.min(), normalization.max())
-    c = A.matvec(x) + np.matrix(beta*np.ones(nrays)).T + np.matrix(sigmaSq*np.ones(nrays)).T;
-    b = b + np.matrix(sigmaSq*np.ones(nrays)).T;
+    # Column sums of A. The original code added +1 here, which for a
+    # normalised PSF (A.T*1 ~ 1) converges to x/2 -- see docs/richardson_lucy.md.
+    # Floor at eps so voxels no ray sees do not divide by zero.
+    normalization = np.maximum(A.rmatvec(np.ones(nrays)), eps)
+    if verbose:
+        print(normalization.min(), normalization.max())
+    background = beta + sigmaSq
+    c = A.matvec(x) + background
+    b = b + sigmaSq
 
-    # i =0
-    SAVEFIG =1
     for i in range(max_iter):
         tic = time.time()
         x_prev = x
 
         # STEP 1: RL Update step
-        # b / c
-        # (c+1e-12).min()
-        v = A.rmatvec(b / c)
-        x = (np.multiply(x_prev,v)) / matrix(normalization).T;
+        # Guard c so pixels where the model predicts zero do not blow up.
+        v = A.rmatvec(b / np.maximum(c, eps))
+        x = x_prev * v / normalization
         Ax = A.matvec(x)
-        # b-Ax
-        residual = b - Ax ;
-        c = A.matvec(x) + np.matrix(beta*np.ones(nrays)).T + np.matrix(sigmaSq*np.ones(nrays)).T;
-        # c = Ax + beta*np.ones(nrays) + sigmaSq*np.ones(nrays);
+        residual = b - Ax
+        c = Ax + background
 
         # STEP 2: Compute residuals and check stopping criteria
         Rnrm[i] = np.linalg.norm(residual) / b_norm
@@ -123,10 +126,11 @@ def matrix_reconstruction(A, b, x0 = None,
         #NE_Rnrm[i] = np.linalg.norm(trAb - A.rmatvec(Ax)) / trAb_norm # disabled for now to save on extra rmatvec
 
         toc = time.time()
-        print('\t--> [ RL Iteration %d   (%0.2f seconds) ] ' % (i, toc-tic))
-        print('\t      Residual Norm: %0.10g               (tol = %0.12e)  ' % (Rnrm[i], Rtol))
-        #print '\t         Error Norm: %0.4g               (tol = %0.2e)  ' % (NE_Rnrm[i], NE_Rtol)
-        print('\t        Update Norm: %0.4g                              ' % (Xnrm[i]))
+        if verbose:
+            print('\t--> [ RL Iteration %d   (%0.2f seconds) ] ' % (i, toc-tic))
+            print('\t      Residual Norm: %0.10g               (tol = %0.12e)  ' % (Rnrm[i], Rtol))
+            #print '\t         Error Norm: %0.4g               (tol = %0.2e)  ' % (NE_Rnrm[i], NE_Rtol)
+            print('\t        Update Norm: %0.4g                              ' % (Xnrm[i]))
 
         # stop because residual satisfies ||b-A*x|| / ||b||<= Rtol
         if Rnrm[i] <= Rtol:

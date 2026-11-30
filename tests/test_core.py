@@ -1,0 +1,199 @@
+import numpy as np
+import pytest
+import scipy.sparse
+from scipy.signal import convolve2d as conv2
+
+import richardson_lucy
+import simulate_demo as sd
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 4, 5])
+def test_forward_model_matches_conv2_for_asymmetric_psf(k):
+    # H rows are per-voxel PSFs, so the forward operator is H.T
+    rng = np.random.default_rng(0)
+    shape = (9, 11)
+    psf = rng.uniform(size=(k, k))
+    patches = np.tile(psf.ravel(), (np.prod(shape), 1))
+    H = sd.build_measurement_matrix(shape, patches)
+    x = rng.uniform(size=shape)
+    np.testing.assert_allclose((H.T @ x.ravel()).reshape(shape), conv2(x, psf, "same"))
+
+
+def test_rows_of_H_match_per_voxel_conv2():
+    # Variable patches: row i must equal conv2(delta_i, patch_i, 'same')
+    rng = np.random.default_rng(1)
+    shape, k = (6, 7), 4
+    patches = rng.uniform(size=(np.prod(shape), k * k))
+    H = sd.build_measurement_matrix(shape, patches).toarray()
+    for i in range(np.prod(shape)):
+        delta = np.zeros(shape)
+        delta[np.unravel_index(i, shape)] = 1
+        np.testing.assert_allclose(H[i], conv2(delta, patches[i].reshape(k, k), "same").ravel())
+
+
+def test_deconvolve_uses_transpose():
+    # With an asymmetric PSF, RL with H.T must beat RL with H
+    rng = np.random.default_rng(0)
+    shape = (24, 24)
+    psf = np.zeros((5, 5))
+    psf[2, 2:] = [0.4, 0.3, 0.3]  # smear to one side only
+    patches = np.tile(psf.ravel(), (np.prod(shape), 1))
+    H = sd.build_measurement_matrix(shape, patches)
+    x = rng.uniform(0.2, 1.0, shape)
+    y = conv2(x, psf, "same")
+    err_good = np.abs(sd.deconvolve(H, y, shape, 200) - x).mean()
+    err_bad = np.abs(sd.deconvolve(H.T.tocsr(), y, shape, 200) - x).mean()
+    assert err_good < 0.5 * err_bad
+
+
+def test_rl_recovers_intensity_scale():
+    # Regression for the old A.T*1 + 1 normalisation, which converged to x/2
+    rng = np.random.default_rng(0)
+    n = 200
+    A = scipy.sparse.diags([0.25, 0.5, 0.25], [-1, 0, 1], shape=(n, n)).tocsr()
+    x_true = rng.uniform(1, 2, n)
+    x = richardson_lucy.matrix_reconstruction(A, A @ x_true, max_iter=2000,
+                                              Rtol=0, verbose=False)
+    assert np.mean(x[5:-5] / x_true[5:-5]) == pytest.approx(1.0, abs=0.02)
+
+
+def test_rl_accepts_array_initial_guess():
+    A = np.eye(4)
+    b = np.array([1.0, 2.0, 3.0, 4.0])
+    x = richardson_lucy.matrix_reconstruction(A, b, x0=np.ones(4), max_iter=5,
+                                              verbose=False)
+    np.testing.assert_allclose(x, b, rtol=1e-6)
+
+
+def test_invariant_psf_imputation_is_exact():
+    shape = (8, 8)
+    patches = sd.psf_table(shape, lambda c: sd.psf_boxcar(3))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=5, method="knn",
+                                           rng=np.random.default_rng(0))
+    assert nuked.size == np.prod(shape) - 5
+    np.testing.assert_allclose(P_fixed, patches, atol=1e-12)
+
+
+def test_knn_beats_mean_for_variable_psf():
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
+
+    def rmse(method):
+        _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=40, method=method,
+                                               rng=np.random.default_rng(0))
+        return np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))
+
+    assert rmse("knn") < rmse("mean")
+
+
+@pytest.mark.parametrize("beads", [0, 64])
+def test_nuke_rejects_bad_bead_count(beads):
+    shape = (8, 8)
+    patches = sd.psf_table(shape, lambda c: sd.psf_boxcar(3))
+    with pytest.raises(ValueError):
+        sd.nuke_and_impute(patches, shape, beads, "mean", np.random.default_rng(0))
+
+
+def test_imputed_rows_are_valid_psfs_for_all_imputers():
+    shape = (12, 12)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    for method in sd.IMPUTERS:
+        _, P_fixed, _ = sd.nuke_and_impute(patches, shape, beads=10, method=method,
+                                           rng=np.random.default_rng(0))
+        assert np.all(np.isfinite(P_fixed)) and np.all(P_fixed >= 0)
+        np.testing.assert_allclose(P_fixed.sum(axis=1), 1)
+
+
+def test_zero_sum_rows_fall_back_to_mean_bead_psf(monkeypatch):
+    class Negative:  # imputer that returns all-negative patches
+        def fit_transform(self, X):
+            out = X.copy()
+            out[np.isnan(out)] = -1.0
+            return out
+
+    monkeypatch.setitem(sd.IMPUTERS, "neg", Negative)
+    shape = (6, 6)
+    patches = sd.psf_table(shape, lambda c: sd.psf_boxcar(3))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, 3, "neg", np.random.default_rng(0))
+    np.testing.assert_allclose(P_fixed[nuked], patches[nuked])
+
+
+def test_run_variable_psf_iterative(tmp_path):
+    res = sd.run(scale=16, variable_psf=True, beads=20, method="iterative", max_iter=5,
+                 outdir=str(tmp_path))
+    assert all(np.isfinite(v) for v in res.values())
+
+
+def test_run_smoke(tmp_path):
+    res = sd.run(scale=16, beads=20, max_iter=5, outdir=str(tmp_path))
+    assert set(res) == {"ssim_noisy", "ssim_rl_true_H", "ssim_rl_imputed_H",
+                        "psf_rmse_imputed"}
+    assert all(np.isfinite(v) for v in res.values())
+    assert (tmp_path / "simulate_demo.png").exists()
+    assert (tmp_path / "psf_table.png").exists()
+
+
+@pytest.mark.parametrize("method", list(sd.IMPUTERS))
+def test_bead_rows_survive_imputation(method):
+    # Measured PSFs must never be overwritten by the imputer
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=20, method=method,
+                                           rng=np.random.default_rng(0))
+    beads_idx = np.setdiff1d(np.arange(len(patches)), nuked)
+    np.testing.assert_allclose(P_fixed[beads_idx], patches[beads_idx], atol=1e-12)
+
+
+def test_rbf_beats_knn_on_average():
+    shape = (32, 32)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
+
+    def rmse(method, seed):
+        _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=60, method=method,
+                                               rng=np.random.default_rng(seed))
+        return np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))
+
+    seeds = range(3)
+    assert np.mean([rmse("rbf", s) for s in seeds]) < 0.7 * np.mean([rmse("knn", s) for s in seeds])
+
+
+@pytest.mark.parametrize("method", ["rbf", "pca_rbf"])
+def test_rbf_falls_back_to_mean_with_too_few_beads(method):
+    shape = (8, 8)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=3))
+    _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads=2, method=method,
+                                           rng=np.random.default_rng(0))
+    beads_idx = np.setdiff1d(np.arange(len(patches)), nuked)
+    np.testing.assert_allclose(P_fixed[nuked], np.tile(patches[beads_idx].mean(0), (len(nuked), 1)))
+
+
+def test_pca_rbf_is_projection_of_rbf():
+    # RBF interpolation is linear in the data, so interpolating PC scores equals
+    # projecting the RBF-interpolated patches onto the PCA subspace.
+    rng = np.random.default_rng(0)
+    coords = rng.uniform(size=(40, 2))
+    P = rng.uniform(size=(40, 9))
+    query = rng.uniform(size=(15, 2))
+    pr = sd.PCARegressor(n_components=3).fit(coords, P)
+    direct = sd.RBFRegressor().fit(coords, P).predict(query)
+    projected = pr.pca.inverse_transform(pr.pca.transform(direct))
+    np.testing.assert_allclose(pr.predict(query), projected, atol=1e-10)
+
+
+def test_sweep_smoke(tmp_path):
+    import sweep
+    summary = sweep.main(["--seeds", "1", "--beads", "20", "40", "--imputers", "mean", "rbf",
+                          "--max-iter", "3", "--outdir", str(tmp_path)])
+    assert set(summary.imputer) == {"mean", "rbf"} and len(summary) == 4
+    for name in ("sweep_raw.csv", "sweep_summary.csv", "sweep_tables.md", "sweep.png"):
+        assert (tmp_path / name).exists()
+
+
+def test_merge_identical_groups_only_coinciding_series():
+    import pandas as pd
+    import sweep
+    names = list(sd.IMPUTERS)[:3]
+    rows = [dict(imputer=m, beads=b, psf_rmse_gmean=v, ssim_mean=v)
+            for m, v in zip(names, [1.0, 1.001, 2.0]) for b in (10, 20)]
+    # passed in reverse: grouping and order still follow IMPUTERS
+    assert sweep.merge_identical(pd.DataFrame(rows), names[::-1]) == [names[:2], names[2:]]
