@@ -11,7 +11,7 @@
 |---|---|---|---|
 | E1 | Which estimator recovers a PSF field from sparse noisy beads? | Simulated pupil fields, centred and decentred | Physics 30–50× better when the model is right; the hybrid is best when it is wrong (≤ 2× over baselines) |
 | E2 | Does PSF-field accuracy matter after Richardson–Lucy? | `cells3d` objects, simulated optics | <!-- E2 --> |
-| E3 | Can the field be recovered **blind** (no beads)? | `cells3d` with a defocus triplet | <!-- E3 --> |
+| E3 | Can the field be recovered **blind** (no beads)? | `cells3d` with a defocus triplet | **Yes, with diversity:** blind Zernike-quad gives 5.8% field error vs 5.1% from 32 beads, within 0.2 dB of the oracle. Without diversity it stays at the initial guess (31.5%) |
 | E4 | How do the baselines place on a public benchmark? | **WaveDiff Euclid-like** PSF field (Liaudat 2023) | Our PSFEx-like baseline reproduces the published PSFEx (9.1% vs 9.5%); PCA+GP 4.2% beats published RCA/MCCD |
 | E5 | Does it hold on **real** field-dependent PSFs? | **localize-psf** widefield beads (Zenodo) | <!-- E5 --> |
 
@@ -99,7 +99,28 @@ Relative L2 error, mean of 3 seeds:
   - 300 RL iterations in total, matched across methods.
 - **Comparisons:** oracle field, diffraction-limited PSF, bead-calibrated Zernike-quad (32 beads), and blind with or without diversity.
 
-<!-- E3 RESULTS -->
+Results (`results/e3_summary.md`; decentred L1 field, 96² crop, 2000 peak photons):
+
+| method | field rel. L2 | PSNR (dB) | SSIM |
+|---|---|---|---|
+| oracle field (3 planes) | 0 | 33.09 | 0.904 |
+| diffraction-limited PSF (3 planes) | 0.315 | 31.26 | 0.899 |
+| bead-calibrated Zernike-quad (32 beads, 3 planes) | 0.051 | 32.77 | 0.902 |
+| **blind Seidel-5, 3 planes** | **0.071** | 32.69 | 0.902 |
+| **blind Zernike-quad-31, 3 planes** | **0.058** | **32.90** | **0.903** |
+| blind Seidel-5, in-focus only | 0.315 | 29.10 | 0.833 |
+| blind Zernike-quad-31, in-focus only | 0.315 | 29.10 | 0.833 |
+
+![E3](../results/e3.png)
+
+**Findings.**
+- **Blind recovery works when there is defocus diversity.** With no beads, the 31-parameter field reaches 5.8% error, close to the 5.1% from 32 noisy beads. The deconvolution is within 0.19 dB of the oracle and 1.6 dB better than ignoring the aberrations.
+- **Without diversity it fails completely.**
+  - *Observed:* the in-focus-only fit never leaves `θ = 0`, ending at exactly the diffraction-limited error (0.315).
+  - *Partial explanation:* at `φ = 0`, with a centrosymmetric pupil, `F[P]` is real and `F[iZ_j P]` is purely imaginary for every **even** mode `j`. The in-focus intensity derivative `2Re(conj(u)·du)` is therefore exactly zero for defocus, astigmatism and spherical, which are the modes that dominate this field. The twin symmetry (PROOFS T6) also makes `±φ_even` equivalent. The odd (coma) gradients are not zero, and why the optimiser did not move them was *not* investigated.
+  - *Consequence:* the in-focus-only images are also worse than using no field correction (29.1 vs 31.3 dB), because that run uses only one plane's photons.
+- **The more general model does a little better blind** (Zernike-quad 5.8% vs Seidel-5 7.1%), because the truth is decentred and outside the Seidel class.
+- *Caveats:* a thin 2-D object, simulated optics, a known pupil sampling and defocus direction, a single seed and a single field. The cost is about 3× a non-blind run.
 
 ---
 
