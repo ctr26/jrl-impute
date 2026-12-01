@@ -51,5 +51,5 @@
   - `--denoise-beads`: position-aware imputers also refit the bead rows.
   - `sweep_noise.py`: 7 imputers × {10², 10³, 10⁴, 10⁵, exact} photons × refit off/on × 5 seeds at 100 beads.
   - **GP fix**: with noisy beads the GP collapsed to the mean patch. Now global target scaling and ℓ ≥ 0.02. Exact-bead sweep re-run; `gp` slightly better there too.
-  - 4 new tests (34 total); the GP regression test is mutation-checked against the old GP.
+  - 5 new tests (35 total); the GP regression test is mutation-checked against the old GP.
 - **Headline**: noise reverses the ranking. `rbf` (exact interpolation) is worst at 10² photons; `gp` is best at every level and beats the oracle down to 10⁴ photons; refitting bead rows matters at ≤ 10³.

@@ -264,3 +264,21 @@ def test_noise_sweep_smoke(tmp_path):
     assert len(summary) == 2 * 2 * 2  # denoise x imputer x photons
     for name in ("noise_raw.csv", "noise_summary.csv", "noise_tables.md", "noise.png"):
         assert (tmp_path / name).exists()
+
+
+def test_denoise_switch_per_imputer_and_paired_bead_locations():
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+
+    def run(method, photons, denoise):
+        return sd.nuke_and_impute(patches, shape, 30, method, np.random.default_rng([0, 30]),
+                                  photons, denoise)
+
+    # Exact interpolation is unchanged by refitting; smoothing models change bead rows
+    np.testing.assert_allclose(run("rbf", 500.0, False)[1], run("rbf", 500.0, True)[1], atol=1e-8)
+    for method in ("poly", "pca_rbf"):
+        assert not np.allclose(run(method, 500.0, False)[1], run(method, 500.0, True)[1])
+    # Bead locations are shared across photon levels (as sweep_noise relies on)
+    nuked = [run("mean", p, False)[2] for p in (None, 1e2, 1e4)]
+    for n in nuked[1:]:
+        np.testing.assert_array_equal(n, nuked[0])

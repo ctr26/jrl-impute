@@ -32,7 +32,7 @@ python simulate_demo.py --help                           # scale, beads, imputer
 python simulate_demo.py --variable-psf --imputer gp --bead-photons 1e3 --denoise-beads  # noisy beads
 python sweep.py --outdir docs/figures                    # 7 imputers × 5 bead counts × 5 seeds
 python sweep_noise.py --outdir docs/figures              # 7 imputers × 5 photon levels × 2 settings × 5 seeds, ~6 min
-python -m pytest                                         # 34 tests, ~15 s
+python -m pytest                                         # 35 tests, ~10 s
 ```
 
 - **Outputs** go to `output/`. It is git-ignored, apart from two legacy figures that were already committed (`H_fixed.png`, `H_nuked.png`); the demo doesn't overwrite them.
@@ -60,7 +60,7 @@ All columns are at **100 beads**. ΔSSIM is SSIM minus the true-`H` SSIM of the 
 
 - **`rbf`** (thin-plate spline over the field) gives the lowest PSF error at every bead count, and it's fast.
 - **`gp`** gives the best image. At ≥ 50 beads it edges past RL with the true `H` in 20/20 paired runs (by about +0.001 SSIM); its PSF error is higher than `rbf`'s.
-- **Image quality saturates** at about 50 beads (≈ 1.2 % of voxels): beyond that, `rbf` and `gp` sit within 0.001 SSIM of the true `H`.
+- **Image quality saturates** at about 50 beads (≈ 1.2 % of voxels): beyond that, `rbf` is within 0.0005 SSIM of the true `H` and `gp` slightly above it.
 - **Poor imputers get *worse* with more beads**: a "patchwork" `H` of exact bead rows among wrong rows hurts RL. See the [method doc](docs/method.md#the-patchwork-effect).
 
 ### Noisy beads
@@ -69,7 +69,7 @@ Each bead PSF is measured with Poisson noise at a fixed photon budget (100 beads
 
 ![Noisy beads](docs/figures/noise.png)
 
-- **Noise reverses the ranking.** Exact interpolation (`rbf`) fits the noise: it falls behind from 10⁴ photons per bead and is the worst imputer at 10².
+- **Noise reverses the ranking.** Exact interpolation (`rbf`) fits the noise: it falls behind `pca_rbf` and `gp` (on SSIM) from 10⁴ photons per bead and is the worst imputer at 10².
 - **`gp` is the most robust**: best SSIM at every noise level, still above the true-`H` oracle at 10⁴ photons (5/5), and −0.0005 SSIM at 10³ when it also refits the bead rows.
 - **Refit the bead rows when beads are dim** (`--denoise-beads`): at 10² photons it takes `gp` from −0.025 to −0.007 ΔSSIM.
 - *The GP needed a fix to get there*: with noisy beads the old GP collapsed to the mean patch. It now uses global target scaling and a length-scale floor of one voxel; the exact-bead sweep above was re-run with it.
