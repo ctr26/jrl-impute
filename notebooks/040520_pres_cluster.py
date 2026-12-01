@@ -9,13 +9,9 @@ import scipy
 from IPython.display import Video
 from tqdm import tqdm
 import multiprocessing
-import os,sys
 import skimage
 from enum import Enum,auto
 
-# os.getcwd()
-if(sys.platform=="linux"):
-    os.chdir("/homes/ctr26/gdrive/+projects/2019_jrl/2019_jRL_impute")
 
 from sklearn.experimental import enable_iterative_imputer
 from sklearn.impute import IterativeImputer,SimpleImputer
