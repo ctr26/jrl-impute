@@ -88,6 +88,22 @@ def windows(st, P, planes):
     return np.stack([st[planes, y - r:y + r + 1, x - r:x + r + 1] for y, x in P])  # (nb, P, K, K)
 
 
+def quality_mask(W0, outer_max=0.25, flux_mad=3.0):
+    """Reject contaminated windows: a second source (>25% of the flux beyond a 6 px
+    radius after registration) or aggregate/dim flux outliers (|log-flux z| > 3 MAD).
+    Deliberately NOT a shape-vs-median criterion, which would bias against
+    genuinely field-varying PSFs."""
+    Wf = W0 - border_bg(W0)[:, None, None]
+    flux = Wf.sum((1, 2))
+    reg = np.stack([register(w)[0] for w in Wf])
+    reg = np.clip(reg, 0, None) / np.clip(reg, 0, None).sum((1, 2), keepdims=True)
+    yy, xx = np.mgrid[:K, :K]
+    outer = (reg * (np.hypot(yy - K // 2, xx - K // 2) > 6)).sum((1, 2))
+    lf = np.log(np.clip(flux, 1, None))
+    mad = 1.4826 * np.median(np.abs(lf - np.median(lf)))
+    return (outer < outer_max) & (np.abs(lf - np.median(lf)) < flux_mad * mad) & (flux > 0)
+
+
 def border_bg(w):
     m = np.ones((K, K), bool)
     m[2:-2, 2:-2] = False
@@ -253,7 +269,11 @@ def main():
     z0 = int(np.round(np.median(zf)))
     planes = [z0 - 2, z0, z0 + 2]
     W = windows(st, P, planes)
+    n_detected = len(P)
+    q = quality_mask(W[:, 1])
+    P, W = P[q], W[q]
     Y = P[:, ::-1] / (st.shape[-1] / 2) - 1.0                    # (x, y) in [-1, 1]
+    print(f"QC kept {len(P)} / {n_detected} beads")
     print(f"{len(P)} beads; focus field planes = {fc.round(3)} (const, x, y, r^2), "
           f"resid {fres:.3f} planes ({fres * DZ * 1000:.0f} nm); z0={z0}; {time.time() - t0:.1f}s")
 
@@ -281,8 +301,9 @@ def main():
     class Grid:
         k = K
 
-    for n in (8, 16, 32, 64, 128, 327):
-        for rep in range(3 if n < 327 else 1):
+    n_all = len(pool)
+    for n in (8, 16, 32, 64, 128, n_all):
+        for rep in range(3 if n < n_all else 1):
             tr = np.random.default_rng(rep).choice(pool, n, replace=False)
             b = Beads(tr)
             preds = {}
@@ -325,7 +346,8 @@ def main():
     tab = (g.mean().map("{:.4f}".format) + " ± " + g.std().fillna(0).map("{:.4f}".format)).unstack()
     order = list(dict.fromkeys(df.method))
     txt = ["# E5 summary: held-out real bead PSFs (localize-psf widefield, NA 1.3)\n",
-           f"{len(P)} isolated beads; 200 held out. Metric: mean relative L2 residual of the z0 "
+           f"{n_detected} isolated beads detected, {len(P)} kept by QC (second-source / flux-outlier "
+           "rejection, not shape); 200 held out. Metric: mean relative L2 residual of the z0 "
            "PSF after optimal amplitude/offset/sub-pixel-shift alignment (lower is better).\n",
            f"Measured focus field (best-focus plane index): {fc[0]:.2f} + {fc[1]:.3f} x + {fc[2]:.3f} y "
            f"+ {fc[3]:.3f} r²; residual {fres:.3f} planes = {fres * DZ * 1000:.0f} nm "
