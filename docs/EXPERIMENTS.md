@@ -10,7 +10,7 @@
 | # | Question | Data | Headline |
 |---|---|---|---|
 | E1 | Which estimator recovers a PSF field from sparse noisy beads? | Simulated pupil fields, centred and decentred | Physics 30–50× better when the model is right; the hybrid is best when it is wrong (≤ 2× over baselines) |
-| E2 | Does PSF-field accuracy matter after Richardson–Lucy? | `cells3d` objects, simulated optics | *Not run yet* (script and checkpointing are in place) |
+| E2 | Does PSF-field accuracy matter after Richardson–Lucy? | `cells3d` objects, simulated optics | **Yes, at high SNR:** the hybrid is within 1.2 dB of the oracle vs 6.4 dB for an invariant PSF (10⁴ photons, strong field). At 100 photons nearly all fields are within 0.4 dB. PSF error predicts PSNR |
 | E3 | Can the field be recovered **blind** (no beads)? | `cells3d` with a defocus triplet | **Yes, with diversity:** blind Zernike-quad gives 5.8% field error vs 5.1% from 32 beads, within 0.2 dB of the oracle. Without diversity it stays at the initial guess (31.5%) |
 | E4 | How do the baselines place on a public benchmark? | **WaveDiff Euclid-like** PSF field (Liaudat 2023) | Our PSFEx-like baseline reproduces the published PSFEx (9.1% vs 9.5%); PCA+GP 4.2% beats published RCA/MCCD |
 | E5 | Which estimator predicts held-out bead PSFs at realistic optics? | **Simulated** widefield beads (NA 1.3), decentred truth, Poisson noise | Physics wins with few beads (3.1% vs 7.9% for PCA+RBF at n = 8); the hybrid is best at n = 128 (1.6%); physics plateaus at ~2.3% because the truth is outside its model class |
@@ -85,7 +85,39 @@ Relative L2 error, mean of 3 seeds:
 - **Fields compared:** each E1 estimator's field, recovered from the same 32 beads; the oracle; and rank-r product-convolution approximations of the true field (PROOFS T3/T4).
 - **Scoring:** PSNR at a fixed 40 RL iterations, and the best over {10, 20, 40, 80, 160} iterations (oracle stopping).
 
-*Not run yet.* `results/e2*` will appear here once the full run finishes.
+PSNR (dB), best over iterations; strong field (decentred L2), membrane (`results/e2_summary.md` has all four tables, plus the fixed-40-iteration values):
+
+| field used | PSF error | 100 ph | 1000 ph | 10⁴ ph |
+|---|---|---|---|---|
+| blurred, no deconvolution | | 23.00 | 23.77 | 23.85 |
+| **oracle (true H)** | 0 | **26.87** | **29.78** | **32.48** |
+| mean (invariant) | 0.430 | 25.08 | 25.94 | 26.08 |
+| IDW kNN | 0.208 | 26.21 | 27.79 | 28.46 |
+| poly pixels (PSFEx) | 0.144 | 26.58 | 28.78 | 29.89 |
+| PCA+RBF (Gentile13) | 0.111 | 26.73 | 29.15 | 30.69 |
+| PCA+GP (PIFF-like) | 0.103 | 26.71 | 29.12 | 30.79 |
+| Seidel-5 (physics, misspecified) | 0.171 | 26.58 | 28.66 | 29.55 |
+| Zernike-quad-31 | 0.111 | 26.67 | 28.99 | 30.11 |
+| **hybrid: Zquad + GP residual** | **0.062** | **26.80** | **29.52** | **31.32** |
+| true field, rank-1 product-convolution | 0.298 | 17.60 | 17.90 | 17.94 |
+| true field, rank-4 | 0.150 | 26.15 | 27.59 | 27.99 |
+| true field, rank-8 | 0.061 | 26.69 | 29.14 | 30.82 |
+| true field, rank-16 | 0.019 | 26.87 | 29.74 | 32.32 |
+
+![E2](../results/e2.png)
+
+**Findings.**
+- **PSF-field accuracy matters most at high SNR.**
+  - At 10⁴ photons on the strong field: the invariant PSF loses 6.4 dB to the oracle, the best baseline (PCA+GP) loses 1.7 dB, and the **hybrid loses 1.2 dB**.
+  - At 100 photons noise dominates: every smoothed or physics field is within 0.3 dB of the oracle (nearest bead and IDW are 0.66 dB behind), and the invariant PSF loses 1.8 dB.
+  - On the mild centred field at 10⁴ photons: physics fits are within 0.01 dB of the oracle, interpolators 0.2–0.7 dB behind, and the invariant PSF 2.0 dB behind.
+- **PSF error predicts PSNR, for estimated fields.** At 10⁴ photons on the strong-field membrane, ranking the 11 bead-estimated fields (oracle to invariant) by field error reproduces their PSNR ranking exactly. **Truncated operators do worse at the same error:** rank-4 at 15.0% is 1.8 dB below PCA+poly at 15.0%. Their error is structured rather than diffuse, and they have negative entries.
+- **The product-convolution rank behaves as T3 predicts, and too low a rank is dangerous.**
+  - Rank 16 (1.9% discarded energy) is within 0.16 dB of the exact operator.
+  - Rank 8 (6.1%) is about as good as the hybrid.
+  - **Rank 1 is worse than not deconvolving** (17.9 vs 23.9 dB): the truncated operator has negative entries and RL diverges (PROOFS T3, negativity caveat).
+- **Oracle stopping matters at low SNR** (fixed 40 iterations vs best: 24.90 vs 26.87 dB for the oracle at 100 photons). Fixed-iteration numbers are in the summary file.
+- *Caveats:* simulated optics with exact Poisson statistics, one object slice, one bead draw (32 beads) per field, and plain RL without regularisation.
 
 ---
 
