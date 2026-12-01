@@ -87,7 +87,7 @@ Every nuked row has only its coordinates observed. So, apart from the sklearn im
 | `poly` | cubic `PolynomialFeatures` + `Ridge(α=1e-3)` | yes | Smooth global fit; can't follow the cone-shaped `σ ∝ r` at the centre |
 | `rbf` | `scipy.interpolate.RBFInterpolator`, thin-plate spline | yes | Exact at beads, smooth in between |
 | `pca_rbf` | PCA (5 PCs) of bead patches, then RBF on the PC scores | yes | The `airy_get_psf.py` idea. ≈ `rbf` (Lemma below) |
-| `gp` | `GaussianProcessRegressor`, `C·RBF(ℓ) + White`, 2 optimiser restarts | yes | ℓ is in field widths; fitted ℓ ≈ 0.1–0.2 (below) |
+| `gp` | `GaussianProcessRegressor`, `C·RBF(ℓ) + White`, 2 optimiser restarts; targets centred on the mean bead patch and scaled by one global sd | yes | ℓ is in field widths, bounded to [0.02, 10]; fitted ℓ ≈ 0.1–0.2 (below) |
 
 After imputing, every method's patches are projected back onto valid PSFs: clipped to `≥ 0`, renormalised to sum 1, with a mean-bead-PSF fallback for rows that sum to zero.
 
@@ -112,6 +112,19 @@ After imputing, every method's patches are projected back onto valid PSFs: clipp
 
 - **Fix**: start the noise at 1e-3. That alone reaches ℓ = 0.178 / 0.187 / 0.097 at 25 / 100 / 400 beads, the same optimum the restarts find.
 - `n_restarts_optimizer=2` guards against other local optima. Starting from ℓ = 0.1 can land at LML 3108.
+- **Second fix, found with noisy beads** (see [Noisy bead PSFs](#noisy-bead-psfs)). With any bead noise, the original GP fell back into the ℓ = 1e-5 trap and predicted the mean patch exactly (PSF RMSE identical to `mean` at 10⁴ photons). Two changes:
+  - **Global, not per-pixel, target scaling.** `normalize_y=True` scales each of the 49 PSF pixels to unit variance. The dim tail pixels are then mostly Poisson noise, and one shared kernel explains everything as noise. Centring on the mean bead patch and dividing by one global sd keeps the tail pixels small.
+  - **Length-scale lower bound 0.02** (about one voxel at 64×64). Even with global scaling, a 1e-5 bound still let the optimiser collapse at 10⁴ photons and below. A length scale below one voxel cannot be resolved by `H` anyway.
+  - Single seed, 100 beads, PSF RMSE over all voxels:
+
+    | photons / bead | old GP | per-pixel scaling, ℓ ≥ 0.02 | global scaling, ℓ ≥ 0.02 (now) |
+    |---|---|---|---|
+    | exact | 0.00105 | 0.00105 | 0.00106 |
+    | 10⁴ | 0.01026 (= `mean`) | 0.00206 | 0.00176 |
+    | 10³ | 0.01029 (= `mean`) | 0.00310 | 0.00286 |
+    | 10² | 0.01060 (= `mean`) | 0.00570 | 0.00525 |
+
+  - On exact beads the change is neutral to slightly positive; the sweep below was re-run with it.
 
 ### Lemma — `pca_rbf` is `rbf` projected onto the PCA subspace
 
@@ -137,7 +150,7 @@ Then `pca_rbf(q) = μ + (R[P](q) − μ) V Vᵀ`.
   - In the sweep it is ≤ 0.1 % (relative RMSE).
 - **Exact equality for ≤ 6 beads.** There, `n_components = beads − 1` spans every centred bead patch, so `pca_rbf ≡ rbf`.
 - Pinned by `test_pca_rbf_is_projection_of_rbf`.
-- *Low-rank only pays off as regularisation*: with noisy bead measurements, or with fewer components. That's an open direction.
+- *Low-rank only pays off as regularisation*: with noisy bead measurements, or with fewer components. With noisy beads it does: see [Noisy bead PSFs](#noisy-bead-psfs).
 
 ### The "patchwork" effect
 
@@ -184,7 +197,7 @@ Command: `python simulate_demo.py [--variable-psf] --imputer …`. Settings: 64�
 
 ### Sweep: 7 imputers × 5 bead counts × 5 seeds
 
-Command: `python sweep.py --outdir docs/figures`, about 3 min.
+Command: `python sweep.py --outdir docs/figures`, about 4 min.
 
 - **Scene**: variable-PSF, 64×64, 30 RL iterations.
 - **Seeds**: each seed draws new noise.
@@ -205,7 +218,7 @@ Command: `python sweep.py --outdir docs/figures`, about 3 min.
 | poly | 0.00689 ± 0.00047 | 0.00605 ± 0.00010 | 0.00587 ± 0.00013 | 0.00568 ± 0.00003 | 0.00561 ± 0.00006 |
 | rbf | 0.00312 ± 0.00136 | 0.00166 ± 0.00065 | 0.00101 ± 0.00053 | 0.00051 ± 0.00020 | 0.00021 ± 0.00010 |
 | pca_rbf | 0.00312 ± 0.00136 | 0.00166 ± 0.00065 | 0.00101 ± 0.00053 | 0.00051 ± 0.00020 | 0.00021 ± 0.00010 |
-| gp | 0.00487 ± 0.00171 | 0.00191 ± 0.00051 | 0.00120 ± 0.00026 | 0.00060 ± 0.00004 | 0.00032 ± 0.00002 |
+| gp | 0.00409 ± 0.00109 | 0.00184 ± 0.00052 | 0.00113 ± 0.00019 | 0.00059 ± 0.00004 | 0.00035 ± 0.00003 |
 
 **ΔSSIM vs true `H`, paired per seed** (mean ± sd; in brackets, the runs where the imputed `H` beat the oracle):
 
@@ -217,7 +230,7 @@ Command: `python sweep.py --outdir docs/figures`, about 3 min.
 | poly | -0.0240 ± 0.0070 (0/5) | -0.0130 ± 0.0047 (0/5) | -0.0141 ± 0.0023 (0/5) | -0.0156 ± 0.0015 (0/5) | -0.0175 ± 0.0026 (0/5) |
 | rbf | -0.0063 ± 0.0056 (0/5) | -0.0005 ± 0.0004 (0/5) | -0.0002 ± 0.0001 (0/5) | -0.0000 ± 0.0001 (1/5) | -0.0000 ± 0.0000 (3/5) |
 | pca_rbf | -0.0063 ± 0.0056 (0/5) | -0.0005 ± 0.0004 (0/5) | -0.0002 ± 0.0001 (0/5) | -0.0000 ± 0.0001 (1/5) | -0.0000 ± 0.0000 (3/5) |
-| gp | -0.0044 ± 0.0049 (1/5) | +0.0001 ± 0.0017 (2/5) | +0.0006 ± 0.0004 (5/5) | +0.0006 ± 0.0001 (5/5) | +0.0004 ± 0.0003 (5/5) |
+| gp | -0.0016 ± 0.0043 (2/5) | +0.0011 ± 0.0012 (5/5) | +0.0013 ± 0.0003 (5/5) | +0.0010 ± 0.0002 (5/5) | +0.0008 ± 0.0003 (5/5) |
 
 **Raw SSIM of RL with imputed `H̃`** (mean ± sd; RL with the true `H` scores 0.8350; the sd is mostly the noise realisation shared by all imputers):
 
@@ -229,19 +242,19 @@ Command: `python sweep.py --outdir docs/figures`, about 3 min.
 | poly | 0.8110 ± 0.0059 | 0.8220 ± 0.0045 | 0.8209 ± 0.0043 | 0.8194 ± 0.0034 | 0.8175 ± 0.0057 |
 | rbf | 0.8287 ± 0.0060 | 0.8345 ± 0.0033 | 0.8348 ± 0.0033 | 0.8350 ± 0.0033 | 0.8350 ± 0.0033 |
 | pca_rbf | 0.8287 ± 0.0060 | 0.8345 ± 0.0033 | 0.8348 ± 0.0033 | 0.8350 ± 0.0033 | 0.8350 ± 0.0033 |
-| gp | 0.8306 ± 0.0062 | 0.8351 ± 0.0045 | 0.8356 ± 0.0035 | 0.8356 ± 0.0034 | 0.8354 ± 0.0032 |
+| gp | 0.8334 ± 0.0037 | 0.8361 ± 0.0042 | 0.8363 ± 0.0034 | 0.8360 ± 0.0034 | 0.8358 ± 0.0032 |
 
 **Mean time per imputation, s** (64×64):
 
 | imputer | 25 | 50 | 100 | 200 | 400 |
 |---|---|---|---|---|---|
-| mean | 0.010 | 0.010 | 0.014 | 0.015 | 0.018 |
-| knn | 3.042 | 3.291 | 3.497 | 3.810 | 4.571 |
-| iterative | 1.037 | 0.249 | 0.229 | 0.209 | 0.280 |
-| poly | 0.008 | 0.008 | 0.011 | 0.008 | 0.012 |
-| rbf | 0.005 | 0.009 | 0.016 | 0.017 | 0.066 |
-| pca_rbf | 0.007 | 0.023 | 0.035 | 0.059 | 0.060 |
-| gp | 0.180 | 0.271 | 0.543 | 1.741 | 9.380 |
+| mean | 0.013 | 0.014 | 0.011 | 0.016 | 0.018 |
+| knn | 3.030 | 3.252 | 3.399 | 3.979 | 4.498 |
+| iterative | 0.936 | 0.225 | 0.336 | 0.208 | 0.262 |
+| poly | 0.008 | 0.011 | 0.018 | 0.012 | 0.009 |
+| rbf | 0.010 | 0.015 | 0.021 | 0.039 | 0.065 |
+| pca_rbf | 0.007 | 0.026 | 0.050 | 0.044 | 0.089 |
+| gp | 0.197 | 0.319 | 0.723 | 2.025 | 10.147 |
 
 **Reading.**
 
@@ -249,7 +262,8 @@ Command: `python sweep.py --outdir docs/figures`, about 3 min.
   - At 100 beads its RMSE is 2.8× lower than `knn` and 10× lower than `mean`. At 400 beads it is 6× lower than `knn`.
   - It is also among the fastest.
 - **`gp` is second on PSF RMSE, but best on SSIM.**
-  - At ≥ 100 beads its paired ΔSSIM vs the true `H` is **positive in 15/15 runs** (+0.0004 to +0.0006 mean). That is a small but systematic edge over the oracle, not noise.
+  - At ≥ 50 beads its paired ΔSSIM vs the true `H` is **positive in 20/20 runs** (+0.0008 to +0.0013 mean). That is a small but systematic edge over the oracle, not noise.
+  - *These numbers use the GP fix described in [GP initialisation](#gp-initialisation)*. Before it: 15/15 at ≥ 100 beads, +0.0004 to +0.0006.
   - It is *not* evidence that `gp` recovers the PSF better than the truth: its PSF RMSE is higher than `rbf`.
   - *Untested hypothesis*: RL stopped at 30 iterations isn't the likelihood optimum, so a slightly smoothed `H̃` acts as mild regularisation.
 - **SSIM saturates by about 50 beads** (≈ 1.2 % of voxels): paired ΔSSIM is within 0.001 of the oracle for `rbf`, `pca_rbf` and `gp`. Beyond that, a better PSF doesn't improve the image at this noise level.
@@ -259,19 +273,58 @@ Command: `python sweep.py --outdir docs/figures`, about 3 min.
   - *Untested hypothesis*: localised errors, e.g. extrapolation outside the bead hull, which pooled RMSE hides.
 - **`mean` ≈ `iterative` gets *worse* with more beads.** This is the patchwork effect above.
 - **Cost.**
-  - `gp` scales steeply with beads: 0.5 s at 100 beads, 9.4 s at 400.
+  - `gp` scales steeply with beads: 0.7 s at 100 beads, 10 s at 400.
   - `knn` costs about 3–5 s at every count.
   - `rbf` stays under 0.07 s.
 - *Caveats*:
-  - The scene is small (64×64), the PSF model is a single radially symmetric Gaussian, and bead PSFs are measured noise-free.
+  - The scene is small (64×64), the PSF model is a single radially symmetric Gaussian, and bead PSFs are measured noise-free (see [Noisy bead PSFs](#noisy-bead-psfs) for the noisy case).
   - **Noise model mismatch.** The image noise is `(Poisson(25) − 10)/255`. That is *additive and independent of the signal*, with a +0.059 DC offset, so it is not the Poisson noise RL assumes. RL runs with `β = 0`.
   - With the boxcar PSF this noise dominates the blur, so RL gains little over the noisy input.
+
+### Noisy bead PSFs
+
+Command: `python sweep_noise.py --outdir docs/figures`, about 6 min.
+
+- **Noise model** (`measure_beads`): each bead patch is drawn as Poisson counts at a fixed photon budget per bead, `Poisson(photons · psf)`, then renormalised to sum 1. Levels: 10², 10³, 10⁴, 10⁵ photons and exact. *No background or read noise.*
+- **Scene and beads**: as in the sweep above, at **100 beads**. Bead locations come from `rng([seed, beads])` and are shared by every photon level, imputer and setting.
+- **Two settings**:
+  - *Bead rows as measured*: the noisy bead patches go into `H̃` unchanged (as before).
+  - *Bead rows refitted* (`--denoise-beads`): position-aware imputers (`poly`, `rbf`, `pca_rbf`, `gp`) also replace the bead rows with their own prediction there. `mean`, `knn` and `iterative` ignore the switch. `rbf` interpolates exactly, so refitting leaves it unchanged.
+- **Headline PSF metric** is RMSE over *all* voxels, because bead rows now carry error too. The CSV also keeps RMSE on non-bead voxels (`psf_rmse`), comparable with the sweep above.
+
+![Noisy beads](figures/noise.png)
+
+*Same conventions as the sweep figure. `mean` ≈ `iterative` share one line (within 3 %).*
+
+Tables: [`figures/noise_tables.md`](figures/noise_tables.md), generated from the CSV. ΔSSIM, paired per seed (mean over 5 seeds; in brackets, runs beating the oracle):
+
+| imputer | 10² | 10³ | 10⁴ | 10⁵ | exact |
+|---|---|---|---|---|---|
+| mean ≈ iterative | −0.038 | −0.019 | −0.019 | −0.019 | −0.018 |
+| knn | −0.051 | −0.009 | −0.005 | −0.005 | −0.004 |
+| poly (as measured / refitted) | −0.044 / −0.025 | −0.016 / −0.015 | −0.014 / −0.014 | −0.014 / −0.014 | −0.014 / −0.013 |
+| rbf | −0.086 | −0.015 | −0.0020 | −0.0004 | −0.0002 |
+| pca_rbf (as measured / refitted) | −0.055 / −0.047 | −0.0064 / −0.0059 | −0.0006 / −0.0005 | −0.0004 / −0.0003 | −0.0002 |
+| **gp** (as measured / refitted) | −0.025 / **−0.007** | −0.0015 / **−0.0005** (1/5) | **+0.0010 / +0.0012** (5/5) | +0.0013 / +0.0014 (5/5) | +0.0013 / +0.0014 (5/5) |
+
+**Reading.**
+
+- **Noise reverses the exact-bead ranking.** `rbf`, the best PSF estimator on exact beads, interpolates the noise. It is behind `pca_rbf` and `gp` from 10⁴ photons down, and at 10² photons it is the *worst* imputer, below `mean` (RMSE 0.0131 vs 0.0106).
+- **`gp` is the most robust.** It is best on SSIM at every noise level, still beats the true-`H` oracle in 5/5 runs at 10⁴ photons, and loses only 0.0015 SSIM at 10³. Its fitted white-noise term grows with the noise (about 10⁻³ exact to 0.6 at 10² photons, in scaled units), which is what lets it smooth.
+- **Refitting bead rows matters at low photon counts.** With refit, `gp` at 10² photons goes from −0.025 to −0.007, and `poly` from −0.044 to −0.025. At ≥ 10⁴ photons the switch makes almost no difference. Keeping noisy bead rows as measured is a "noisy patchwork": exact-looking but wrong rows next to smooth ones.
+- **PSF RMSE and SSIM disagree again.** `pca_rbf` has the lowest RMSE at 10⁴ photons (0.0014 vs 0.0017 for `gp`) yet `gp` gives the better image, as on exact beads.
+- **Even `mean` gets worse at 10² photons** (−0.038 vs −0.018): it keeps the noisy bead rows in `H̃`.
+- **Practical reading** *(simulated, 7×7 Gaussian PSFs, 100 beads)*: about 10⁴ photons per bead is enough for `gp` to lose nothing; at 10³ photons, use `gp` with refitted bead rows. Do not use exact interpolation (`rbf`) on noisy beads without smoothing.
+- *Caveats*:
+  - Photon counts are per 7×7 bead patch with no background, so they flatter real beads at the same count.
+  - `rbf` runs with `smoothing=0`. A tuned smoothing (e.g. by leave-one-out) was not tried and could close much of its gap.
+  - `pca_rbf` keeps 5 PCs at every noise level; fewer PCs would smooth more.
 
 ## Open directions
 
 All of these use simulated data only.
 
-- **Noisy bead PSFs**: add measurement noise to the bead patches. This is where `pca_rbf` (fewer PCs), RBF `smoothing` and the GP's white-noise term should start to pull ahead of exact interpolation.
+- **Noisy bead PSFs, next steps** (first pass done above): tuned RBF smoothing and number of PCs; background and read noise; noise × bead count.
 - **Harder PSF fields**: anisotropic or astigmatic, off-centre aberration, non-Gaussian (Airy) patches.
 - **Bead placement**: compare a grid, random placement and placement weighted towards the field edge.
 - **Larger fields**: 128² and up. `H` now builds in milliseconds, so RL is the remaining cost.

@@ -42,3 +42,14 @@
   - Markdown tables are now generated from the CSV (`sweep_tables.md`).
 - **Open questions for Craig**:
   - Which harder simulated case next: noisy bead PSFs, anisotropic or Airy PSFs, bead placement, or larger fields? Candidates are listed in [method.md](method.md#open-directions).
+
+## 2026-12-01 session `claude/project-thread-ysvx7b` (stacked on `claude/go-a4p74k`)
+
+- **Request**: pick the next harder simulated case (open question above). Offered noisy bead PSFs (recommended), an aberrated PSF field, or bead placement. Work started on noisy beads while Craig decides.
+- **Done**:
+  - `measure_beads`: Poisson counts at a fixed photon budget per bead, renormalised. `--bead-photons`, default exact (no RNG draws, so earlier results are unchanged).
+  - `--denoise-beads`: position-aware imputers also refit the bead rows.
+  - `sweep_noise.py`: 7 imputers × {10², 10³, 10⁴, 10⁵, exact} photons × refit off/on × 5 seeds at 100 beads.
+  - **GP fix**: with noisy beads the GP collapsed to the mean patch. Now global target scaling and ℓ ≥ 0.02. Exact-bead sweep re-run; `gp` slightly better there too.
+  - 4 new tests (34 total); the GP regression test is mutation-checked against the old GP.
+- **Headline**: noise reverses the ranking. `rbf` (exact interpolation) is worst at 10² photons; `gp` is best at every level and beats the oracle down to 10⁴ photons; refitting bead rows matters at ≤ 10³.
