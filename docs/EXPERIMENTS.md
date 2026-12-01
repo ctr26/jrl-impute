@@ -268,6 +268,7 @@ uv run experiments/e2_deconvolution.py
 uv run experiments/e3_blind.py --size 96 --outer 8
 uv run experiments/e4_wavediff_benchmark.py
 uv run experiments/e5_real_beads.py
+uv run experiments/e5_sim_beads.py
 ```
 
 MD5 checksums: `train…id_001.npy` 0a21bc03…, `test…id_001.npy` 88b04f82…, `bead_data.zarr.zip` ef682fe2….

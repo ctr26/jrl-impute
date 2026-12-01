@@ -16,7 +16,7 @@
 | `h_y` | PSF of a point source at `y`: non-negative, `‖h_y‖₁ = 1` (before any cropping) |
 | `H` | forward operator, `(Hx)(p) = Σ_v x(v) · h_v(p − v)`. **Column** `v` of `H` is `h_v` centred on `v` |
 | `P(ρ)` | pupil amplitude; `φ_y(ρ)` pupil phase at field position `y` |
-| `Z_j` | Zernike polynomials (Noll). In the script they are **Gram–Schmidt re-orthonormalised on the discrete pupil** in the order j = 4, 5, 6, 7, 8, 11, so `RMS_P(Σ a_j Z_j) = ‖a‖₂` holds exactly |
+| `Z_j` | Zernike polynomials (Noll). In the script they are **Gram–Schmidt re-orthonormalised on the discrete pupil** in the order j = 4, 5, 6, 7, 8, 11, so `RMS_P(Σ a_j Z_j) = ‖a‖₂` holds exactly. They are *not* exactly orthogonal to piston (means −0.016 for Z₄, −0.021 for Z₁₁) |
 | `a(y) ∈ ℝ^J` | Zernike coefficients, `φ_y = Σ_j a_j(y) Z_j` (piston and tip/tilt excluded) |
 | `{e_i}` | any fixed orthonormal basis of PSF space (pixels, SVD, Zernike-derived, …) |
 | `c_i(y) = ⟨h_y, e_i⟩` | basis coefficients of the PSF at `y` |
@@ -29,7 +29,7 @@ u_y = 𝓕[ P · exp(i φ_y) ],     h_y = |u_y|² / ‖P‖₂²      (Parseval 
 
 > **Legacy operator.** The legacy scripts set `L[i, :] = convolve(δ_i, h_i)`, i.e. `L[i, p] = h_i(p − i)`.
 > That is the **row-varying** model with flipped kernels, and it equals `Hᵀ` of the column-varying model.
-> `L = H` requires a *single* PSF that is centrosymmetric about a pixel centre, which means odd support.
+> `L = H` holds if and only if `h_v(d) = h_{v+d}(−d)` for all `v, d`; for instance, for a *single* PSF that is centrosymmetric about a pixel centre, which means odd support.
 > The legacy code never met that condition:
 > - `simulate_demo_variable_psf.py` uses an even 16×16 kernel, which is half a pixel off-centre.
 > - It uses `ndimage.convolve` with its default `mode='reflect'`.
@@ -60,7 +60,7 @@ flowchart LR
 
 where `⟨·⟩_P` and `std_P` are the mean and standard deviation over the pupil, weighted by `|P|²`.
 Piston does not affect the PSF, so the bound uses the piston-removed spread. With
-piston-free, pupil-orthonormal Zernikes, `std_P(Δφ) = ‖a(y) − a(y')‖₂`:
+pupil-orthonormal Zernikes, `std_P(Δφ) ≤ RMS_P(Δφ) = ‖a(y) − a(y')‖₂`, with equality when the `Z_j` are also orthogonal to piston (the script's are not exactly):
 
 ```
 ‖h_y − h_y'‖₁  ≤  2 min(1, ‖a(y) − a(y')‖₂) .
@@ -79,9 +79,9 @@ measurement distributions is at most twice the trace distance `√(1 − |⟨ψ,
 
 **Remarks.**
 - The bound is in **L1**, the natural norm for PSFs (probability densities) and for flux-preserving Richardson–Lucy.
-- Numerically (script): the worst-case ratio to `2·std` is ≈ 0.51. The review measured ≈ 0.64 against the sharper bound.
+- Numerically (script): the worst-case ratio to `2·std` is ≈ 0.51. Against the sharper trace-distance bound it is ≈ 0.64; the script asserts both.
 - It holds for any pupil amplitude `P` (apodised, vortex), *but* `std_P = ‖Δa‖₂` needs basis functions orthonormal under `|P|²`. For an apodised `P` those are no longer the textbook Zernikes.
-- **Cropped PSFs** satisfy the same bound, as `≤`, since cropping can only remove L1 mass. They are no longer unit mass, though: the 15×15 crop in T3 keeps 67–100% of each PSF.
+- **Cropped PSFs** satisfy the same bound, as `≤`, since cropping can only remove L1 mass. They are no longer unit mass, though: the 15×15 crop in T3 keeps 67–92% of each PSF (script).
 
 ---
 
@@ -135,7 +135,7 @@ the largest column `ℓ1` sum is the `1→1` norm. The HS objective is `‖M −
 **Scope and caveats.**
 - **Zero (cropped) boundary:** each column loses the entries that fall off the image, so `‖H − H̃‖_F² ≤ Σ_v ‖h_v − h̃_v‖₂²`. The SVD minimises this **upper bound**, not the HS error itself. The two agree for interior columns; the code comment on `ProductConvolution.tail` now says "upper bound".
 - **Uncentred vs centred.** "PCA" in the usual sense (mean + `r − 1` components) is a different model and does slightly worse at equal rank: 0.726 vs 0.644 at r = 1, and 0.282 vs 0.275 at r = 8.
-- **Negativity.** A rank-`r` `H̃` can have negative entries: −12.8% of the peak at r = 3, with 4.6% negative mass. Richardson–Lucy assumes `H ≥ 0`. `richardson_lucy_pc` clamps `H̃x` at `eps`, which is a safeguard, not a fix.
+- **Negativity.** A rank-`r` `H̃` can have negative entries: at r = 3 the minimum is −10% of the global peak (−19% of a PSF's own peak), with negative mass 4.6% of `Σ|h̃|` (script). Richardson–Lucy assumes `H ≥ 0`. `richardson_lucy_pc` clamps `H̃x` at `eps`, which is a safeguard, not a fix.
 - **Other norms.** HS-optimal is **not** `1→1`-optimal. In the script the `1→1` error barely falls with rank (0.61, 0.65, 0.65, 0.61, 0.51 for r = 1, 2, 3, 5, 8). For flux-sensitive (Poisson) problems, that is the more relevant norm.
 - **Bead-weighted SVD.** Beads sample `M` non-uniformly, so an SVD on bead PSFs estimates a *differently weighted* problem.
 - **Field used in the script:** severe. `‖a(y)‖₂` is 0.50 rad at the centre, 1.98 at edge midpoints and 3.53 at the corners (median 1.5); Strehl ≈ 0.18 at the corner. The "27% HS error at rank 8" is specific to that field. [EXPERIMENTS.md](EXPERIMENTS.md) repeats this at realistic aberration levels.
@@ -186,7 +186,7 @@ and any **convex-combination** interpolator `h̃_y = Σ_b w_b(y) h_b` (`w ≥ 0`
 (on the grid used here, the reflection `i → n − i` is exact).
 
 - This is **one global sign flip** of the even part, not an independent sign per mode: the *relative* signs within `φ_even` stay identifiable.
-- **Diversity.** A known added defocus `+δZ₄` does not flip under the twin map, which gives `h(φ̌ + δZ₄) = h(φ − δZ₄)`. So a single known-defocus plane breaks the tie. With a *symmetric* pair `{−δ, +δ}`, the twin reproduces the data with the **planes swapped**. Identifiability then needs the *direction* of defocus to be known, which a calibrated z-stage provides. This is **phase diversity** (Gonsalves 1982; Paxman et al. 1992).
+- **Diversity.** A known added defocus `+δZ₄` is not part of the unknown, so the twin map does not negate it, which gives `h(φ̌ + δZ₄) = h(φ − δZ₄)`. So a single known-defocus plane breaks the tie *generically*: this needs `h(φ − δZ₄) ≠ h(φ + δZ₄)`, which the script checks for this field (mean ‖Δh‖₁ = 0.92) but which is not proved for all `φ`. With a *symmetric* pair `{−δ, +δ}`, the twin reproduces the data with the **planes swapped**. Identifiability then needs the *direction* of defocus to be known, which a calibrated z-stage provides. This is **phase diversity** (Gonsalves 1982; Paxman et al. 1992).
 - Numerically: in-focus twin difference 5.6e-17; with δ = ±1 rad, `‖Δh‖₁ ≈ 0.92` per plane.
 
 **Field dependence (Hopkins; modelling, not theorem).** For a centred, rotationally symmetric system,
@@ -226,7 +226,7 @@ Under misspecification the parameters *absorb* the missing term: defocus goes fr
 | T3 | uncentred full-field SVD = HS-optimal rank-r product-convolution (periodic); upper bound otherwise | **proved** + checked, with caveats |
 | T4 | `H = Σ e_i ⊛ (c_i·)`, `Hᵀ = Σ c_i·(e_i ⋆)` | **proved** + checked |
 | T5 | convex-combination interpolation error ≤ `2 L_a` × bead distance | **proved** + checked |
-| T6 | single global twin flip is exact in focus; known-direction diversity breaks it | **proved**; parametric fit **illustrative only** |
+| T6 | single global twin flip is exact in focus; known-direction diversity breaks it | twin identity **proved**; diversity breaking **checked numerically**; parametric fit **illustrative only** |
 
 *Assumptions throughout:* scalar pupil (no vectorial/high-NA polarisation); 2-D field (no depth);
 translation (tilt/distortion) removed by registration; the equalities in T3 assume a periodic boundary.
@@ -238,3 +238,9 @@ translation (tilt/distortion) removed by registration; the equalities in T3 assu
 - T4: row-varying is a legitimate model; legacy details.
 - T5: mass vs positivity; rates with norms.
 - T6: single global flip; plane-swap under symmetric diversity; vortex exception; correct Seidel→Zernike mapping; fit is illustrative only.
+
+**Revision 3 changes (second adversarial review, 2026-12-01):**
+- T1: script now asserts the sharper trace-distance bound; `std ≤ RMS` (the discrete Zernikes are not exactly piston-free); crop mass corrected to 67–92%.
+- T3: negativity numbers corrected and now computed by the script.
+- T6: diversity breaking the tie is checked numerically, not proved; script asserts it.
+- §0: `L = H` condition stated as iff; asymmetric-PSF tests added for §0 and T4.

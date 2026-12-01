@@ -28,9 +28,9 @@ T5  nearest-bead interpolation: ||h_y - h_nn(y)||_1 <= 2 L_a |y - nn(y)|,
     bound with |y - nn| replaced by the largest neighbour distance used.
 T6  identifiability: in focus, the "twin" phase -phi(-rho) (even Zernikes negated)
     gives the identical PSF, so no in-focus bead fit or blind method can tell them
-    apart; a known defocus diversity breaks the tie, and a 5-parameter
-    Hopkins-field fit from a handful of noisy beads then beats non-parametric
-    interpolation that uses many more beads.
+    apart; a known defocus diversity breaks the tie (checked numerically), and an
+    illustrative 5-parameter Hopkins-field fit is reported (not a fair comparison
+    with interpolation; see docs/EXPERIMENTS.md E1).
 """
 
 from __future__ import annotations
@@ -190,9 +190,14 @@ def check_T1(model: PupilModel, n_pairs: int = 400) -> dict:
     rms = model.rms(model.phase(a1) - model.phase(a2))
     da = np.linalg.norm(a1 - a2, axis=-1)
     assert np.all(dh <= 2 * rms + TOL), "T1 violated"
+    w = model.P**2 / (model.P**2).sum()
+    ov = np.abs((w * np.exp(1j * (model.phase(a1) - model.phase(a2)))).sum(axis=(-2, -1)))
+    sharp = 2 * np.sqrt(np.clip(1 - ov**2, 0, None))
+    assert np.all(dh <= sharp + TOL), "T1 sharper (trace-distance) bound violated"
     assert np.allclose(rms, da, rtol=1e-8), "discrete Zernikes not orthonormal"
     return {"max ||dh||_1 / (2 RMS dphi)": float((dh / (2 * rms)).max()),
-            "median ratio": float(np.median(dh / (2 * rms)))}
+            "median ratio": float(np.median(dh / (2 * rms))),
+            "max ||dh||_1 / sharper bound": float((dh / sharp).max())}
 
 
 def field_samples(model: PupilModel, g: int, k: int) -> tuple[np.ndarray, np.ndarray]:
@@ -236,6 +241,8 @@ def check_T3_T4(model: PupilModel, g: int = 20, k: int = 15, ranks=(1, 2, 3, 5, 
         da = np.zeros_like(a0); da[jj] = eps
         Jb.append(((crop(model.psf(a0 + da), k) - crop(model.psf(a0 - da), k)) / (2 * eps)).ravel())
     Qj = np.linalg.qr(np.array(Jb).T)[0].T                 # orthonormalised physics basis
+    mass = Hs.reshape(N, -1).sum(1)
+    out["crop mass kept (min, max)"] = (float(mass.min()), float(mass.max()))
     for r in ranks:
         E = Vt[:r]
         C = M @ E.T                                         # (N, r) optimal coefficients
@@ -252,6 +259,10 @@ def check_T3_T4(model: PupilModel, g: int = 20, k: int = 15, ranks=(1, 2, 3, 5, 
         assert np.allclose(pc_apply(E.reshape(r, k, k), Cimg, x), (Hr @ x.ravel()).reshape(shape))
         assert np.allclose(pc_adjoint(E.reshape(r, k, k), Cimg, ytest),
                            (Hr.T @ ytest.ravel()).reshape(shape))
+        if r == 3:
+            out["r=3 negativity"] = {"min / global peak": float(Mr.min() / M.max()),
+                                     "min / own peak": float((Mr.min(1) / M.max(1)).min()),
+                                     "neg mass / sum|h~|": float(-Mr[Mr < 0].sum() / np.abs(Mr).sum())}
         rr = min(r, len(Qj))
         Mq = (M @ Qj[:rr].T) @ Qj[:rr]
         out[r] = {"rel HS err PCA": float(np.sqrt(col2) / np.linalg.norm(M)),
@@ -336,6 +347,7 @@ def check_T6(model: PupilModel, n_beads: int = 8, photons: float = 2e4,
     same = np.abs(psfs(truth, Yb, 0) - psfs(twin, Yb, 0)).max()
     diff = np.abs(psfs(truth, Yb, diversity) - psfs(twin, Yb, diversity)).sum(axis=(-2, -1)).mean()
     assert same < 1e-12, "T6 twin ambiguity should be exact in focus"
+    assert diff > 0.1, "T6 diversity should break the twin tie for this field"
 
     # (b) fit the 5 Hopkins parameters from noisy bead z-pairs {-dz, +dz}
     planes = (-diversity, diversity)
@@ -371,7 +383,10 @@ def main(argv=None):
     print("T2  coefficient bound + Parseval:", check_T2(model))
     print("\nT3/T4  rank-r product-convolution (HS identity, Eckart-Young, FFT form):")
     for r, v in check_T3_T4(model).items():
-        print(f"  r={r:<2}", {kk: round(vv, 4) for kk, vv in v.items()})
+        if isinstance(r, str):
+            print(f"  {r}:", v)
+        else:
+            print(f"  r={r:<2}", {kk: round(vv, 4) for kk, vv in v.items()})
     print(f"\nT5  interpolation (L_a = sup||Da|| = {model.jacobian_norm_sup():.3f}):")
     for nb, v in check_T5(model).items():
         print(f"  beads={nb:<4}", {kk: round(vv, 4) for kk, vv in v.items()})
