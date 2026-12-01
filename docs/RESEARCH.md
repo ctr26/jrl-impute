@@ -17,7 +17,9 @@
 - **Zernikes are weak as a PSF basis, strong as a parametrisation of *field dependence*.**
   - Hopkins' wave-aberration theory says each Zernike coefficient varies across the field as a **low-order polynomial** in field position (Seidel: `const`, `|y|`, `|y|²`, `|y|³`).
   - Nodal aberration theory extends this to misaligned systems.
-  - A 5-parameter field fit from **8 beads** gave 0.6% field error; kNN interpolation from 200 beads gave 15% ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)).
+  - In a controlled comparison ([EXPERIMENTS.md E1](EXPERIMENTS.md)), where every method gets the same noisy beads:
+    - **Model class correct:** physics fits are 30–50× more accurate than the best interpolator.
+    - **Model class wrong:** pure physics plateaus at its bias, but a physics + GP-residual hybrid is still best, by up to 2×.
 - **Your smoothness conjecture is true, and short to prove.**
   - For *any fixed* orthonormal basis, `|c_i(y) − c_i(y')| ≤ ‖h_y − h_y'‖₂`, and a pupil model gives `‖h_y − h_y'‖₁ ≤ 2‖a(y) − a(y')‖₂` ([T1, T2](PROOFS.md#t1-phase-to-psf-is-2-lipschitz-l1-psf-vs-rms-phase)).
   - *But* polynomial structure is **not** inherited by PCA coefficients. Only the Zernike coefficients are polynomial in `y`.
