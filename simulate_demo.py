@@ -44,6 +44,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import PolynomialFeatures
 
+import psf_field
 import richardson_lucy
 
 # %% Coordinate -> PSF regressors
@@ -182,10 +183,21 @@ def psf_table(shape, psf_at):
                      for i in range(np.prod(shape))])
 
 
-def make_psf_at(shape, variable, psf_size):
+PSF_FIELDS = ("radial", "aberrated")
+
+
+def make_psf_at(shape, variable, psf_size, field="radial"):
+    """psf_at(coords) -> k x k PSF. field picks the variable-PSF model:
+    radial: isotropic Gaussian widening with radius (scaled copies of one shape);
+    aberrated: pupil PSF with off-axis astigmatism, coma and field curvature
+    (shape changes across the field; see psf_field.py)."""
     if not variable:
         static_psf = psf_boxcar(psf_size)
         return lambda coords: static_psf
+    if field == "aberrated":
+        return psf_field.make_psf_at_aberrated(shape, psf_size)
+    if field != "radial":
+        raise ValueError(f"field must be one of {PSF_FIELDS}, got {field!r}")
     yy, xx = np.meshgrid(np.linspace(-1, 1, shape[0]), np.linspace(-1, 1, shape[1]),
                          indexing="ij")
     r_map = np.sqrt(xx**2 + yy**2)
@@ -283,14 +295,16 @@ def score(truth, estimate):
 # %% Main
 
 
-def simulate_scene(scale, psf_size, variable_psf, rng):
-    """Test card, true PSF table, true H and the noisy measurement."""
+def simulate_scene(scale, psf_size, variable_psf, rng, psf_field="radial"):
+    """Test card, true PSF table, true H and the noisy measurement.
+
+    psf_field ("radial" or "aberrated") only applies when variable_psf is set."""
     # %% Creating the test card image
     astro = rescale(color.rgb2gray(data.astronaut()), 1.0 / scale)
     shape = astro.shape
     if psf_size is None:
         psf_size = 7 if variable_psf else 3
-    patches = psf_table(shape, make_psf_at(shape, variable_psf, psf_size))
+    patches = psf_table(shape, make_psf_at(shape, variable_psf, psf_size, psf_field))
     H = build_measurement_matrix(shape, patches)
     astro_blur = (H.T @ astro.ravel()).reshape(shape)
 
@@ -301,9 +315,10 @@ def simulate_scene(scale, psf_size, variable_psf, rng):
 
 def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
         max_iter=30, seed=0, outdir="output", verbose=False, bead_photons=None,
-        denoise_beads=False):
+        denoise_beads=False, psf_field="radial"):
     rng = np.random.default_rng(seed)
-    astro, shape, patches, H, astro_noisy = simulate_scene(scale, psf_size, variable_psf, rng)
+    astro, shape, patches, H, astro_noisy = simulate_scene(scale, psf_size, variable_psf, rng,
+                                                           psf_field)
     print(f"Built measurement matrix ({np.prod(shape)} voxels).")
 
     # %% Begin RL matrix deconvolvution
@@ -368,9 +383,13 @@ def main(argv=None):
                    help="Poisson photons per bead PSF measurement (default: exact beads)")
     p.add_argument("--denoise-beads", action="store_true",
                    help="position-aware imputers also replace bead rows with their fit")
+    p.add_argument("--psf-field", choices=PSF_FIELDS, default="radial",
+                   help="variable-PSF model: radial Gaussian widening, or aberrated "
+                        "pupil PSF whose shape changes (implies --variable-psf)")
     a = p.parse_args(argv)
-    return run(a.scale, a.psf_size, a.variable_psf, a.beads, a.imputer, a.max_iter,
-               a.seed, a.outdir, a.verbose, a.bead_photons, a.denoise_beads)
+    variable = a.variable_psf or a.psf_field != "radial"
+    return run(a.scale, a.psf_size, variable, a.beads, a.imputer, a.max_iter,
+               a.seed, a.outdir, a.verbose, a.bead_photons, a.denoise_beads, a.psf_field)
 
 
 if __name__ == "__main__":

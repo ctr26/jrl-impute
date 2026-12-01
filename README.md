@@ -32,7 +32,9 @@ python simulate_demo.py --help                           # scale, beads, imputer
 python simulate_demo.py --variable-psf --imputer gp --bead-photons 1e3 --denoise-beads  # noisy beads
 python sweep.py --outdir docs/figures                    # 7 imputers × 5 bead counts × 5 seeds
 python sweep_noise.py --outdir docs/figures              # 7 imputers × 5 photon levels × 2 settings × 5 seeds, ~6 min
-python -m pytest                                         # 35 tests, ~10 s
+python sweep.py --psf-field aberrated --outdir docs/figures/aberrated        # astigmatism + coma field
+python sweep_noise.py --psf-field aberrated --outdir docs/figures/aberrated
+python -m pytest                                         # 42 tests, ~15 s
 ```
 
 - **Outputs** go to `output/`. It is git-ignored, apart from two legacy figures that were already committed (`H_fixed.png`, `H_nuked.png`); the demo doesn't overwrite them.
@@ -73,6 +75,17 @@ Each bead PSF is measured with Poisson noise at a fixed photon budget (100 beads
 - **`gp` is the most robust**: best SSIM at every noise level, still above the true-`H` oracle at 10⁴ photons (5/5), and −0.0005 SSIM at 10³ when it also refits the bead rows.
 - **Refit the bead rows when beads are dim** (`--denoise-beads`): at 10² photons it takes `gp` from −0.025 to −0.007 ΔSSIM.
 - *The GP needed a fix to get there*: with noisy beads the old GP collapsed to the mean patch. It now uses global target scaling and a length-scale floor of one voxel; the exact-bead sweep above was re-run with it.
+
+### Aberrated PSF field
+
+PSF shape, not just width, changes across the field: off-axis astigmatism, coma and field curvature from a pupil model, with the optical axis off the image centre (`--psf-field aberrated`, `psf_field.py`). Details: [docs/method.md](docs/method.md#aberrated-psf-field).
+
+![Aberrated PSF field](docs/figures/aberrated/psf_field.png)
+
+- **`gp` keeps its lead**: lowest PSF RMSE everywhere, best ΔSSIM at every photon level with refitted beads (−0.002 at 10² photons).
+- **But it no longer beats the true `H`** (ΔSSIM 0.0000 vs +0.001 on the radial field), so that bonus looks like a side-effect of mis-fitting the radial field.
+- **`pca_rbf` ≠ `rbf` any more**: 5 PCs can't span shape changes. `poly` becomes second-best because Seidel terms are polynomial in field position.
+- *Caveat*: a smooth Seidel field suits a smooth GP prior; fields with local structure are untested.
 
 ## Docs
 

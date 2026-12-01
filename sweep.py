@@ -32,11 +32,11 @@ MARKERS = ["o", "s", "^", "D", "v", "P", "X"]
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
 
 
-def sweep(seeds, beads_list, imputers, scale=8.0, max_iter=30):
+def sweep(seeds, beads_list, imputers, scale=8.0, max_iter=30, psf_field="radial"):
     rows = []
     for seed in range(seeds):
         rng = np.random.default_rng(seed)
-        astro, shape, patches, H, noisy = sd.simulate_scene(scale, None, True, rng)
+        astro, shape, patches, H, noisy = sd.simulate_scene(scale, None, True, rng, psf_field)
         ssim_true = sd.score(astro, sd.deconvolve(H, noisy, shape, max_iter))
         for beads in beads_list:
             for method in imputers:
@@ -136,7 +136,8 @@ def plot(summary, imputers, path):
     axes[0].set_yscale("log")
     axes[0].legend(frameon=False, fontsize=9, ncol=2, labelcolor=INK)
     n = int(summary.n.max())
-    fig.suptitle(f"Imputer sweep, 64x64 variable-PSF scene, {n} seeds",
+    field = summary.psf_field.iloc[0] if "psf_field" in summary else "radial"
+    fig.suptitle(f"Imputer sweep, 64x64 {field} variable-PSF scene, {n} seeds",
                  x=0.01, ha="left", color=INK, fontsize=12)
     fig.tight_layout()
     fig.savefig(path, dpi=150, facecolor="white")
@@ -182,10 +183,12 @@ def main(argv=None):
                    choices=list(sd.IMPUTERS))
     p.add_argument("--max-iter", type=int, default=30)
     p.add_argument("--outdir", default="output")
+    p.add_argument("--psf-field", choices=sd.PSF_FIELDS, default="radial",
+                   help="variable-PSF model (see simulate_demo.make_psf_at)")
     a = p.parse_args(argv)
     os.makedirs(a.outdir, exist_ok=True)
-    df = sweep(a.seeds, a.beads, a.imputers, max_iter=a.max_iter)
-    summary = summarise(df)
+    df = sweep(a.seeds, a.beads, a.imputers, max_iter=a.max_iter, psf_field=a.psf_field)
+    summary = summarise(df).assign(psf_field=a.psf_field)
     df.to_csv(os.path.join(a.outdir, "sweep_raw.csv"), index=False)
     summary.to_csv(os.path.join(a.outdir, "sweep_summary.csv"), index=False, float_format="%.6g")
     with open(os.path.join(a.outdir, "sweep_tables.md"), "w") as f:
