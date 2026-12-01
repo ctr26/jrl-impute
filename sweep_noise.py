@@ -1,10 +1,14 @@
 """Sweep imputers x bead photon counts x seeds: how bead measurement noise hurts.
 
-Run:  python sweep_noise.py --outdir docs/figures      # 100 beads, 5 seeds, ~6 min
+Run:  python sweep_noise.py --outdir docs/figures      # 100 beads, 5 seeds, ~6-12 min
+      python sweep_noise.py --outdir docs/figures --background 10 --read-noise 2 \
+          --prefix noise_camera                          # camera noise on the beads
       python sweep_noise.py --seeds 2 --photons 1e3 exact --imputers mean gp
 
 Each bead PSF is measured with Poisson noise at a fixed photon budget per bead
 (simulate_demo.measure_beads); "exact" is the noiseless case of sweep.py.
+--background / --read-noise add camera noise per bead-patch pixel (background
+photons, subtracted as a known offset, and Gaussian read noise in electrons).
 Every run is repeated with denoise off (bead rows kept as measured) and on
 (position-aware imputers also replace bead rows with their fit; mean / knn /
 iterative are unaffected by the switch).
@@ -12,7 +16,8 @@ iterative are unaffected by the switch).
 Bead locations are drawn per (seed, beads) and shared by every photon level,
 imputer and denoise setting, so all comparisons within a seed are paired.
 
-Writes <outdir>/noise_raw.csv, noise_summary.csv, noise_tables.md, noise.png.
+Writes <outdir>/<prefix>_raw.csv, _summary.csv, _tables.md and <prefix>.png
+(prefix "noise" by default).
 Metrics per run:
   psf_rmse_all  RMSE of the final PSF table vs truth over all voxels (bead
                 rows now carry error too, so this is the headline PSF metric)
@@ -43,7 +48,8 @@ def parse_photons(values):
     return [EXACT if str(v).lower() in ("exact", "inf") else float(v) for v in values]
 
 
-def sweep(seeds, photons_list, imputers, beads=100, scale=8.0, max_iter=30):
+def sweep(seeds, photons_list, imputers, beads=100, scale=8.0, max_iter=30,
+          background=0.0, read_noise=0.0):
     rows = []
     for seed in range(seeds):
         rng = np.random.default_rng(seed)
@@ -60,11 +66,13 @@ def sweep(seeds, photons_list, imputers, beads=100, scale=8.0, max_iter=30):
                         warnings.simplefilter("ignore")
                         _, P_fixed, nuked = sd.nuke_and_impute(
                             patches, shape, beads, method, bead_rng,
-                            None if photons == EXACT else photons, denoise)
+                            None if photons == EXACT else photons, denoise,
+                            background, read_noise)
                     t_impute = time.time() - tic
                     H_fixed = sd.build_measurement_matrix(shape, P_fixed)
                     rows.append(dict(
                         seed=seed, beads=beads, photons=photons, denoise=denoise,
+                        background=background, read_noise=read_noise,
                         imputer=method,
                         psf_rmse_all=float(np.sqrt(np.mean((P_fixed - patches) ** 2))),
                         psf_rmse=float(np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))),
@@ -154,7 +162,11 @@ def plot(summary, imputers, path):
         ax.set_xlabel("photons per bead PSF (log)", color=INK_2)
     axes[0, 0].set_yscale("log")
     n, beads = int(summary.n.max()), int(summary.beads.iloc[0]) if "beads" in summary else None
-    fig.suptitle(f"Noisy beads, 64x64 variable-PSF scene, {beads} beads, {n} seeds",
+    bg = float(summary.background.iloc[0]) if "background" in summary else 0.0
+    rn = float(summary.read_noise.iloc[0]) if "read_noise" in summary else 0.0
+    camera = (f", background {bg:g} photons/px, read noise {rn:g} e⁻" if bg or rn
+              else ", photon noise only")
+    fig.suptitle(f"Noisy beads, 64x64 variable-PSF scene, {beads} beads, {n} seeds{camera}",
                  x=0.01, ha="left", color=INK, fontsize=12)
     fig.tight_layout()
     fig.savefig(path, dpi=150, facecolor="white")
@@ -206,17 +218,24 @@ def main(argv=None):
     p.add_argument("--imputers", nargs="+", default=list(sd.IMPUTERS),
                    choices=list(sd.IMPUTERS))
     p.add_argument("--max-iter", type=int, default=30)
+    p.add_argument("--background", type=float, default=0.0,
+                   help="background photons per bead-patch pixel")
+    p.add_argument("--read-noise", type=float, default=0.0,
+                   help="read noise sd in electrons per bead-patch pixel")
+    p.add_argument("--prefix", default="noise", help="output file prefix")
     p.add_argument("--outdir", default="output")
     a = p.parse_args(argv)
     os.makedirs(a.outdir, exist_ok=True)
-    df = sweep(a.seeds, parse_photons(a.photons), a.imputers, a.beads, max_iter=a.max_iter)
-    summary = summarise(df).assign(beads=a.beads)
-    df.to_csv(os.path.join(a.outdir, "noise_raw.csv"), index=False)
-    summary.to_csv(os.path.join(a.outdir, "noise_summary.csv"), index=False,
-                   float_format="%.6g")
-    with open(os.path.join(a.outdir, "noise_tables.md"), "w") as f:
+    df = sweep(a.seeds, parse_photons(a.photons), a.imputers, a.beads, max_iter=a.max_iter,
+               background=a.background, read_noise=a.read_noise)
+    summary = summarise(df).assign(beads=a.beads, background=a.background,
+                                   read_noise=a.read_noise)
+    out = lambda suffix: os.path.join(a.outdir, a.prefix + suffix)  # noqa: E731
+    df.to_csv(out("_raw.csv"), index=False)
+    summary.to_csv(out("_summary.csv"), index=False, float_format="%.6g")
+    with open(out("_tables.md"), "w") as f:
         f.write(markdown_tables(summary))
-    plot(summary, a.imputers, os.path.join(a.outdir, "noise.png"))
+    plot(summary, a.imputers, out(".png"))
     return summary
 
 

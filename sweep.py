@@ -26,9 +26,9 @@ import pandas as pd
 
 import simulate_demo as sd
 
-# Categorical slots 1-7, fixed order (validated: dataviz validate_palette.js, light mode)
-COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
-MARKERS = ["o", "s", "^", "D", "v", "P", "X"]
+# Categorical slots 1-8, fixed order (validated: dataviz validate_palette.js, light mode)
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*"]
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
 
 
@@ -178,7 +178,10 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--seeds", type=int, default=5)
     p.add_argument("--beads", type=int, nargs="+", default=[25, 50, 100, 200, 400])
-    p.add_argument("--imputers", nargs="+", default=list(sd.IMPUTERS),
+    # rbf_cv is left out by default so the committed exact-bead sweep stays 7 imputers;
+    # on exact beads it matches rbf (CV picks smoothing 0 in most seeds).
+    p.add_argument("--imputers", nargs="+",
+                   default=[m for m in sd.IMPUTERS if m != "rbf_cv"],
                    choices=list(sd.IMPUTERS))
     p.add_argument("--max-iter", type=int, default=30)
     p.add_argument("--outdir", default="output")

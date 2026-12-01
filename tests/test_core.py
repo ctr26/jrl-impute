@@ -282,3 +282,73 @@ def test_denoise_switch_per_imputer_and_paired_bead_locations():
     nuked = [run("mean", p, False)[2] for p in (None, 1e2, 1e4)]
     for n in nuked[1:]:
         np.testing.assert_array_equal(n, nuked[0])
+
+
+# %% Camera noise on beads and CV-tuned RBF smoothing
+
+
+def test_camera_noise_defaults_match_photon_only_and_add_noise():
+    shape = (8, 8)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    a = sd.measure_beads(patches, 1e3, np.random.default_rng(0))
+    b = sd.measure_beads(patches, 1e3, np.random.default_rng(0), background=0.0, read_noise=0.0)
+    np.testing.assert_array_equal(a, b)  # zero camera noise reproduces the photon-only draws
+
+    def rmse(**kw):
+        return np.mean([np.sqrt(np.mean((sd.measure_beads(patches, 1e3, np.random.default_rng(s), **kw)
+                                         - patches) ** 2)) for s in range(20)])
+
+    base, bg, rn = rmse(), rmse(background=40.0), rmse(read_noise=7.0)
+    assert bg > 1.3 * base and rn > 1.3 * base
+    # Known-offset subtraction is unbiased: the mean measurement converges to the truth
+    mean = np.mean([sd.measure_beads(patches, 1e3, np.random.default_rng(s), background=10.0,
+                                     read_noise=2.0) for s in range(400)], axis=0)
+    assert np.abs(mean - patches).max() < 0.1 * patches.max()
+    meas = sd.measure_beads(patches, 1e3, np.random.default_rng(0), background=10.0)
+    np.testing.assert_allclose(meas.sum(axis=1), 1)
+    assert (meas < 0).any()  # unclipped: pixels below the background stay negative
+
+
+def test_imputed_rows_valid_with_camera_noise():
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    for method in sd.IMPUTERS:
+        _, P, _ = sd.nuke_and_impute(patches, shape, 30, method, np.random.default_rng(0),
+                                     bead_photons=100.0, background=10.0, read_noise=2.0)
+        assert np.all(P >= 0)
+        np.testing.assert_allclose(P.sum(axis=1), 1)
+
+
+def test_rbf_cv_picks_exact_for_exact_beads_and_smooths_noisy_ones():
+    shape = (24, 24)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
+
+    def fit(photons, method):
+        _, P, _ = sd.nuke_and_impute(patches, shape, 80, method, np.random.default_rng(0),
+                                     bead_photons=photons, denoise_beads=True)
+        return P, np.sqrt(np.mean((P - patches) ** 2))
+
+    P_exact, _ = fit(None, "rbf_cv")
+    _, e_exact_rbf = fit(None, "rbf")
+    assert fit(None, "rbf_cv")[1] < 1.05 * e_exact_rbf
+    _, e_cv = fit(1e3, "rbf_cv")
+    _, e_rbf = fit(1e3, "rbf")
+    assert e_cv < 0.8 * e_rbf
+    reg = sd.RBFCVRegressor()
+    rng = np.random.default_rng(1)
+    coords = rng.random((60, 2))
+    clean = np.sin(3 * coords[:, :1]) + coords[:, 1:]
+    reg.fit(coords, clean + 0.3 * rng.standard_normal(clean.shape))
+    assert reg.smoothing > 0 and len(reg.cv_err) == len(reg.GRID)
+    # Too few beads to cross-validate: exact fit, no crash
+    assert sd.RBFCVRegressor().fit(coords[:4], clean[:4]).smoothing == 0.0
+
+
+def test_noise_sweep_camera_prefix(tmp_path):
+    import sweep_noise
+    summary = sweep_noise.main(["--seeds", "1", "--beads", "20", "--photons", "1e3",
+                                "--imputers", "rbf_cv", "--max-iter", "3", "--background", "5",
+                                "--read-noise", "1", "--prefix", "cam", "--outdir", str(tmp_path)])
+    assert (summary.background == 5).all() and (summary.read_noise == 1).all()
+    for name in ("cam_raw.csv", "cam_summary.csv", "cam_tables.md", "cam.png"):
+        assert (tmp_path / name).exists()
