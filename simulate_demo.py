@@ -52,16 +52,23 @@ import richardson_lucy
 
 
 class CoordRegressor:
-    """Imputer adaptor: X = [coords | patches with NaN rows] -> X with rows filled."""
+    """Imputer adaptor: X = [coords | patches with NaN rows] -> X with rows filled.
 
-    def __init__(self, model):
-        self.model = model
+    With replace_observed=True the bead rows are also replaced by the model's
+    prediction at the bead, so a smoothing model (GP with a noise term, PCA
+    projection) can denoise noisy bead measurements. An exact interpolator
+    (rbf with smoothing=0) returns the bead rows unchanged either way.
+    """
+
+    def __init__(self, model, replace_observed=False):
+        self.model, self.replace_observed = model, replace_observed
 
     def fit_transform(self, X):
         coords, P = X[:, :2], X[:, 2:].copy()
         missing = np.isnan(P).any(axis=1)
         self.model.fit(coords[~missing], P[~missing])
-        P[missing] = self.model.predict(coords[missing])
+        fill = slice(None) if self.replace_observed else missing
+        P[fill] = self.model.predict(coords[fill])
         return np.hstack([coords, P])
 
 
@@ -104,13 +111,39 @@ class PCARegressor:
         return self.pca.inverse_transform(self.reg.predict(coords))
 
 
+class GPRegressor:
+    """GP over the field, one shared kernel for all PSF pixels.
+
+    Targets are centred on the mean bead patch and divided by one global scale,
+    not normalised per pixel. Per-pixel normalisation inflates the dim tail
+    pixels, which are mostly noise when beads are noisy, and the shared kernel
+    then explains everything as noise and predicts the mean.
+
+    Length scale is in field widths and bounded below at 0.02 (about one voxel
+    at 64x64): below that the optimiser finds a poor local optimum (l -> 0, the
+    mean everywhere). A 1e-3 noise start plus restarts avoids the same trap
+    for exact beads.
+    """
+
+    def __init__(self, length_scale_bounds=(0.02, 10.0)):
+        self.length_scale_bounds = length_scale_bounds
+
+    def fit(self, coords, P):
+        self.mu = P.mean(axis=0)
+        self.scale = (P - self.mu).std() or 1.0
+        kernel = (ConstantKernel(1.0) * RBF(0.3, self.length_scale_bounds)
+                  + WhiteKernel(1e-3, (1e-10, 1.0)))
+        self.gp = GaussianProcessRegressor(kernel=kernel, normalize_y=False,
+                                           n_restarts_optimizer=2, random_state=0)
+        self.gp.fit(coords, (P - self.mu) / self.scale)
+        return self
+
+    def predict(self, coords):
+        return self.gp.predict(coords) * self.scale + self.mu
+
+
 def gp_regressor():
-    # Length scale in field widths. Starting the noise at 1e-6 trapped the
-    # optimiser at sklearn's default lower bound (l = 1e-5, a poor local optimum
-    # that predicts the mean); a 1e-3 start plus restarts finds l ~ 0.1-0.2.
-    kernel = ConstantKernel(1.0) * RBF(length_scale=0.3) + WhiteKernel(1e-3, (1e-10, 1e-1))
-    return GaussianProcessRegressor(kernel=kernel, normalize_y=True,
-                                    n_restarts_optimizer=2, random_state=0)
+    return GPRegressor()
 
 
 IMPUTERS = {
@@ -190,11 +223,32 @@ def deconvolve(H, measured, shape, max_iter, verbose=False):
 # %% Matrix imputation
 
 
-def nuke_and_impute(patches, shape, beads, method, rng):
+def measure_beads(patches, photons, rng):
+    """Noisy bead PSF measurements: Poisson counts at `photons` per bead, renormalised.
+
+    photons=None returns the exact patches (no RNG draws). A bead whose counts
+    are all zero keeps a uniform patch, so every measured row is a valid PSF.
+    """
+    if photons is None:
+        return patches.copy()
+    counts = rng.poisson(photons * patches).astype(float)
+    total = counts.sum(axis=1, keepdims=True)
+    empty = total[:, 0] == 0
+    counts[empty], total[empty] = 1.0, counts.shape[1]
+    return counts / total
+
+
+def nuke_and_impute(patches, shape, beads, method, rng, bead_photons=None,
+                    denoise_beads=False):
     """Keep `beads` random rows of the PSF table, NaN the rest, impute them.
 
     Voxel (row, col) coordinates are appended as always-observed features so
     position-aware imputers (everything except mean) can use them.
+
+    bead_photons: if set, the kept rows are Poisson-noisy measurements with
+    that many photons per bead (see measure_beads) rather than exact PSFs.
+    denoise_beads: position-aware imputers (CoordRegressor) also replace the
+    bead rows with their prediction; mean / knn / iterative keep them as measured.
     """
     N_v = patches.shape[0]
     if not 1 <= beads < N_v:
@@ -205,15 +259,18 @@ def nuke_and_impute(patches, shape, beads, method, rng):
     coords /= max(shape)
 
     P_nuked = patches.copy()
+    P_nuked[beads_idx] = measure_beads(patches[beads_idx], bead_photons, rng)
     P_nuked[rows_to_nuke] = np.nan
     imp = IMPUTERS[method]()
+    if denoise_beads and isinstance(imp, CoordRegressor):
+        imp.replace_observed = True
     P_fixed = imp.fit_transform(np.hstack([coords, P_nuked]))[:, 2:]
     # PSFs are non-negative and sum to one
     P_fixed = np.clip(P_fixed, 0, None)
     total = P_fixed.sum(axis=1)
     dead = total <= 0
-    if dead.any():  # nothing left after clipping: fall back to the mean bead PSF
-        P_fixed[dead] = patches[beads_idx].mean(axis=0)
+    if dead.any():  # nothing left after clipping: fall back to the mean measured bead PSF
+        P_fixed[dead] = P_nuked[beads_idx].mean(axis=0)
         total[dead] = P_fixed[dead].sum(axis=1)
     P_fixed /= total[:, None]
     return P_nuked, P_fixed, rows_to_nuke
@@ -243,7 +300,8 @@ def simulate_scene(scale, psf_size, variable_psf, rng):
 
 
 def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
-        max_iter=30, seed=0, outdir="output", verbose=False):
+        max_iter=30, seed=0, outdir="output", verbose=False, bead_photons=None,
+        denoise_beads=False):
     rng = np.random.default_rng(seed)
     astro, shape, patches, H, astro_noisy = simulate_scene(scale, psf_size, variable_psf, rng)
     print(f"Built measurement matrix ({np.prod(shape)} voxels).")
@@ -253,7 +311,8 @@ def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
     astro_rl = deconvolve(H, astro_noisy, shape, max_iter, verbose)
 
     # Imputed H: deconvolve with an H rebuilt from `beads` measured PSFs
-    P_nuked, P_fixed, rows_to_nuke = nuke_and_impute(patches, shape, beads, method, rng)
+    P_nuked, P_fixed, rows_to_nuke = nuke_and_impute(patches, shape, beads, method, rng,
+                                                     bead_photons, denoise_beads)
     H_fixed = build_measurement_matrix(shape, P_fixed)
     astro_rl_imputed = deconvolve(H_fixed, astro_noisy, shape, max_iter, verbose)
 
@@ -263,6 +322,7 @@ def run(scale=8.0, psf_size=None, variable_psf=False, beads=100, method="knn",
         "ssim_rl_imputed_H": score(astro, astro_rl_imputed),
         "psf_rmse_imputed": float(np.sqrt(np.mean((P_fixed[rows_to_nuke]
                                                    - patches[rows_to_nuke])**2))),
+        "psf_rmse_all": float(np.sqrt(np.mean((P_fixed - patches)**2))),
     }
     for key, val in results.items():
         print(f"{key:>20}: {val:.4f}")
@@ -304,9 +364,13 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--outdir", default="output")
     p.add_argument("--verbose", action="store_true", help="print RL residuals")
+    p.add_argument("--bead-photons", type=float, default=None,
+                   help="Poisson photons per bead PSF measurement (default: exact beads)")
+    p.add_argument("--denoise-beads", action="store_true",
+                   help="position-aware imputers also replace bead rows with their fit")
     a = p.parse_args(argv)
     return run(a.scale, a.psf_size, a.variable_psf, a.beads, a.imputer, a.max_iter,
-               a.seed, a.outdir, a.verbose)
+               a.seed, a.outdir, a.verbose, a.bead_photons, a.denoise_beads)
 
 
 if __name__ == "__main__":

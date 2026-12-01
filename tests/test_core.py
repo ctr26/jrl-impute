@@ -126,7 +126,7 @@ def test_run_variable_psf_iterative(tmp_path):
 
 def test_run_smoke(tmp_path):
     res = sd.run(scale=16, beads=20, max_iter=5, outdir=str(tmp_path))
-    assert set(res) == {"ssim_noisy", "ssim_rl_true_H", "ssim_rl_imputed_H",
+    assert set(res) >= {"ssim_noisy", "ssim_rl_true_H", "ssim_rl_imputed_H",
                         "psf_rmse_imputed"}
     assert all(np.isfinite(v) for v in res.values())
     assert (tmp_path / "simulate_demo.png").exists()
@@ -197,3 +197,88 @@ def test_merge_identical_groups_only_coinciding_series():
             for m, v in zip(names, [1.0, 1.001, 2.0]) for b in (10, 20)]
     # passed in reverse: grouping and order still follow IMPUTERS
     assert sweep.merge_identical(pd.DataFrame(rows), names[::-1]) == [names[:2], names[2:]]
+
+
+# %% Noisy bead PSFs
+
+
+def test_measure_beads_exact_and_noisy():
+    shape = (8, 8)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    rng = np.random.default_rng(0)
+    state = rng.bit_generator.state
+    np.testing.assert_array_equal(sd.measure_beads(patches, None, rng), patches)
+    assert rng.bit_generator.state == state  # exact beads draw nothing
+    noisy = sd.measure_beads(patches, 1e3, rng)
+    np.testing.assert_allclose(noisy.sum(axis=1), 1)
+    assert np.all(noisy >= 0) and not np.allclose(noisy, patches)
+    # Poisson error shrinks like 1/sqrt(photons)
+    err = [np.sqrt(np.mean((sd.measure_beads(patches, n, np.random.default_rng(1)) - patches) ** 2))
+           for n in (1e2, 1e4)]
+    assert 5 < err[0] / err[1] < 20
+    # zero photons: every bead falls back to a uniform, valid PSF
+    np.testing.assert_allclose(sd.measure_beads(patches, 0.0, rng), 1 / patches.shape[1])
+
+
+def test_noisy_beads_kept_as_measured_unless_denoised():
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+    kw = dict(shape=shape, beads=30, bead_photons=500.0)
+    P_meas, P_keep, nuked = sd.nuke_and_impute(patches, method="gp",
+                                               rng=np.random.default_rng(0), **kw)
+    beads_idx = np.setdiff1d(np.arange(len(patches)), nuked)
+    # Bead rows are the noisy measurement, not the truth, and survive as measured
+    assert not np.allclose(P_meas[beads_idx], patches[beads_idx])
+    np.testing.assert_allclose(P_keep[beads_idx], P_meas[beads_idx], atol=1e-12)
+    # Denoising replaces them with the GP fit, which is closer to the truth
+    _, P_den, _ = sd.nuke_and_impute(patches, method="gp", rng=np.random.default_rng(0),
+                                     denoise_beads=True, **kw)
+    err = lambda P: np.sqrt(np.mean((P[beads_idx] - patches[beads_idx]) ** 2))
+    assert err(P_den) < 0.8 * err(P_keep)
+    # Non-coordinate imputers ignore the switch
+    _, a, _ = sd.nuke_and_impute(patches, method="knn", rng=np.random.default_rng(0), **kw)
+    _, b, _ = sd.nuke_and_impute(patches, method="knn", rng=np.random.default_rng(0),
+                                 denoise_beads=True, **kw)
+    np.testing.assert_array_equal(a, b)
+
+
+def test_gp_does_not_collapse_to_mean_with_noisy_beads():
+    # Regression: per-pixel normalisation + unbounded length scale made the GP
+    # predict the mean patch as soon as beads were noisy.
+    shape = (24, 24)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
+
+    def rmse(method):
+        _, P, _ = sd.nuke_and_impute(patches, shape, 60, method, np.random.default_rng(0),
+                                     bead_photons=1e3)
+        return np.sqrt(np.mean((P - patches) ** 2))
+
+    assert rmse("gp") < 0.5 * rmse("mean")
+
+
+def test_noise_sweep_smoke(tmp_path):
+    import sweep_noise
+    summary = sweep_noise.main(["--seeds", "1", "--beads", "20", "--photons", "1e3", "exact",
+                                "--imputers", "mean", "gp", "--max-iter", "3",
+                                "--outdir", str(tmp_path)])
+    assert len(summary) == 2 * 2 * 2  # denoise x imputer x photons
+    for name in ("noise_raw.csv", "noise_summary.csv", "noise_tables.md", "noise.png"):
+        assert (tmp_path / name).exists()
+
+
+def test_denoise_switch_per_imputer_and_paired_bead_locations():
+    shape = (16, 16)
+    patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=5))
+
+    def run(method, photons, denoise):
+        return sd.nuke_and_impute(patches, shape, 30, method, np.random.default_rng([0, 30]),
+                                  photons, denoise)
+
+    # Exact interpolation is unchanged by refitting; smoothing models change bead rows
+    np.testing.assert_allclose(run("rbf", 500.0, False)[1], run("rbf", 500.0, True)[1], atol=1e-8)
+    for method in ("poly", "pca_rbf"):
+        assert not np.allclose(run(method, 500.0, False)[1], run(method, 500.0, True)[1])
+    # Bead locations are shared across photon levels (as sweep_noise relies on)
+    nuked = [run("mean", p, False)[2] for p in (None, 1e2, 1e4)]
+    for n in nuked[1:]:
+        np.testing.assert_array_equal(n, nuked[0])
