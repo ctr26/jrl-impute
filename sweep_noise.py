@@ -43,11 +43,12 @@ def parse_photons(values):
     return [EXACT if str(v).lower() in ("exact", "inf") else float(v) for v in values]
 
 
-def sweep(seeds, photons_list, imputers, beads=100, scale=8.0, max_iter=30):
+def sweep(seeds, photons_list, imputers, beads=100, scale=8.0, max_iter=30,
+          psf_field="radial"):
     rows = []
     for seed in range(seeds):
         rng = np.random.default_rng(seed)
-        astro, shape, patches, H, noisy = sd.simulate_scene(scale, None, True, rng)
+        astro, shape, patches, H, noisy = sd.simulate_scene(scale, None, True, rng, psf_field)
         ssim_true = sd.score(astro, sd.deconvolve(H, noisy, shape, max_iter))
         for photons in photons_list:
             for denoise in (False, True):
@@ -154,7 +155,8 @@ def plot(summary, imputers, path):
         ax.set_xlabel("photons per bead PSF (log)", color=INK_2)
     axes[0, 0].set_yscale("log")
     n, beads = int(summary.n.max()), int(summary.beads.iloc[0]) if "beads" in summary else None
-    fig.suptitle(f"Noisy beads, 64x64 variable-PSF scene, {beads} beads, {n} seeds",
+    field = summary.psf_field.iloc[0] if "psf_field" in summary else "radial"
+    fig.suptitle(f"Noisy beads, 64x64 {field} variable-PSF scene, {beads} beads, {n} seeds",
                  x=0.01, ha="left", color=INK, fontsize=12)
     fig.tight_layout()
     fig.savefig(path, dpi=150, facecolor="white")
@@ -207,10 +209,13 @@ def main(argv=None):
                    choices=list(sd.IMPUTERS))
     p.add_argument("--max-iter", type=int, default=30)
     p.add_argument("--outdir", default="output")
+    p.add_argument("--psf-field", choices=sd.PSF_FIELDS, default="radial",
+                   help="variable-PSF model (see simulate_demo.make_psf_at)")
     a = p.parse_args(argv)
     os.makedirs(a.outdir, exist_ok=True)
-    df = sweep(a.seeds, parse_photons(a.photons), a.imputers, a.beads, max_iter=a.max_iter)
-    summary = summarise(df).assign(beads=a.beads)
+    df = sweep(a.seeds, parse_photons(a.photons), a.imputers, a.beads, max_iter=a.max_iter,
+               psf_field=a.psf_field)
+    summary = summarise(df).assign(beads=a.beads, psf_field=a.psf_field)
     df.to_csv(os.path.join(a.outdir, "noise_raw.csv"), index=False)
     summary.to_csv(os.path.join(a.outdir, "noise_summary.csv"), index=False,
                    float_format="%.6g")

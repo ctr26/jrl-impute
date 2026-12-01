@@ -320,12 +320,55 @@ Tables: [`figures/noise_tables.md`](figures/noise_tables.md), generated from the
   - `rbf` runs with `smoothing=0`. A tuned smoothing (e.g. by leave-one-out) was not tried and could close much of its gap.
   - `pca_rbf` keeps 5 PCs at every noise level; fewer PCs would smooth more.
 
+### Aberrated PSF field
+
+Commands (about 5 + 6 min in the cloud):
+`python sweep.py --psf-field aberrated --outdir docs/figures/aberrated` and
+`python sweep_noise.py --psf-field aberrated --outdir docs/figures/aberrated`.
+
+- **Why**: in the radial field every PSF is a scaled copy of one isotropic Gaussian, symmetric about the image centre. This case tests whether the ranking holds when the PSF *shape* changes.
+- **Field model** (`psf_field.py`, `--psf-field aberrated`): scalar pupil with Seidel aberrations that grow with field height `h` from an optical axis placed off the image centre at `(x, y) = (0.25, −0.2)`:
+  - `W = 0.5 h² ρ² cos²(θ − φ)` (astigmatism) `+ 0.4 h ρ³ cos(θ − φ)` (coma) `+ 0.1 h² ρ²` (field curvature), in waves, `h = 1` at the farthest corner.
+  - PSF `= |FFT(pupil · e^{2πiW})|²`, cropped to `7×7` and renormalised. On axis it is an Airy core (σ ≈ 0.96 px); at the image corners its ellipticity is 0.2–0.46, its centroid moves 0.5–0.66 px, and 70–75 % of its energy falls inside the patch. At fixed field height, ellipticity is higher on the diagonals than along the pixel axes (0.43–0.46 vs 0.32 at h = 1), an artefact of the square crop and pixel grid.
+  - Width changes much less than in the radial field (major axis 0.96 → 1.7 px, vs σ 0.6 → 2.0 px); shape and centroid change more.
+
+![Aberrated vs radial PSF field](figures/aberrated/psf_field.png)
+
+![Aberrated sweep](figures/aberrated/sweep.png)
+
+![Aberrated, noisy beads](figures/aberrated/noise.png)
+
+Tables: [`sweep_tables.md`](figures/aberrated/sweep_tables.md), [`noise_tables.md`](figures/aberrated/noise_tables.md). ΔSSIM vs true `H` at 100 beads, mean over 5 seeds (radial field in brackets, from the tables above):
+
+| imputer | exact beads | 10³ photons, refitted | 10² photons, refitted |
+|---|---|---|---|
+| mean | −0.044 (−0.018) | −0.044 (−0.019) | −0.056 (−0.038) |
+| iterative | −0.038 (−0.018) | −0.053 (−0.020) | −0.065 (−0.039) |
+| knn | −0.0038 (−0.004) | −0.0058 (−0.009) | −0.028 (−0.050) |
+| poly | −0.0007 (−0.014) | −0.0011 (−0.015) | −0.0057 (−0.025) |
+| rbf | **+0.0002** (−0.0002) | −0.0064 (−0.015) | −0.045 (−0.086) |
+| pca_rbf | −0.0007 (−0.0002) | −0.0045 (−0.0059) | −0.036 (−0.047) |
+| **gp** | −0.0000 (+0.0013) | **−0.0002** (−0.0005) | **−0.0021** (−0.007) |
+
+**Reading.**
+
+- **`gp` keeps its lead.** It has the lowest PSF RMSE at every bead count and noise level, and the best ΔSSIM at ≤ 10⁴ photons with refitted bead rows (−0.002 at 10² photons, next best `poly` at −0.006). At 10⁵ photons and on exact beads `rbf` edges it by ≤ 0.0002. With exact beads it recovers the field essentially exactly from ≥ 100 beads (RMSE < 10⁻⁵).
+- **`gp` no longer beats the oracle.** On the radial field it scored +0.001 SSIM above RL with the true `H`; here it sits at 0.0000 (2–4 of 5 runs above). So the radial-field bonus came from `gp` *mis*-fitting that field (most likely smoothing the kink at the centre, which acts as a mild regulariser), not from a better PSF. *This is an inference from the two sweeps, not a tested mechanism.*
+- **The lemma's precondition breaks for `pca_rbf`.** With shape changes, 5 PCs no longer span the bead patches, so `pca_rbf` plateaus at RMSE 0.0017 while `rbf` keeps falling (0.0001 at 400 beads). `pca_rbf` ≈ `rbf` was a property of the radial field, not of the method.
+- **`poly` jumps from weak to competitive**: the aberration phase is polynomial in field position, so a cubic follows it (RMSE 0.0011 vs 0.0059 on the radial field; still behind `rbf` and `gp` on exact beads). On noisy beads with refit it is second only to `gp` at 10² and 10³ photons.
+- **The patchwork effect is stronger.** `mean` and `iterative` fall to −0.08 SSIM at 400 beads (radial: −0.034). `iterative` no longer collapses to `mean`: it is much better at 25 beads (−0.006 vs −0.032) but no better from 100 beads.
+- **Noise ranking is unchanged in kind**: exact interpolation (`rbf`) has the best ΔSSIM on exact beads (+0.0002) and is among the worst at 10² photons; refitting bead rows again matters most for `gp` and `poly` at low photon counts.
+- *Caveats*:
+  - **The field is easy for a smooth prior.** Seidel terms are low-order polynomials in field position, which suits an RBF-kernel GP (and `poly`). Fields with local structure (tilted or curved detectors, dust, tiled optics) were not tested and could favour local methods.
+  - One aberration setting, one optical-axis position, 7×7 patches with up to 30 % of corner energy cropped (the truncated patch is the ground truth, so imputers are not penalised for the crop).
+  - Same scene, noise model and RL settings as the radial sweeps.
+
 ## Open directions
 
 All of these use simulated data only.
 
 - **Noisy bead PSFs, next steps** (first pass done above): tuned RBF smoothing and number of PCs; background and read noise; noise × bead count.
-- **Harder PSF fields**: anisotropic or astigmatic, off-centre aberration, non-Gaussian (Airy) patches.
+- **Harder PSF fields** (first pass done above, smooth Seidel field): fields with local structure, larger patches, stronger aberration.
 - **Bead placement**: compare a grid, random placement and placement weighted towards the field edge.
 - **Larger fields**: 128² and up. `H` now builds in milliseconds, so RL is the remaining cost.
 - **Signal-dependent noise**: simulate Poisson noise on the signal (`rng.poisson(photons · y) / photons`), or pass the offset to RL as `beta`.
