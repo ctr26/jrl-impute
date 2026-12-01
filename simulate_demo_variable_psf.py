@@ -123,9 +123,6 @@ for i in np.arange(N_v):
     sigma = sigma_scale(r_map[coords])
     psf_current = psf_guass(w=psf_window_w,
                             h=psf_window_h,
-                            sigma=sigma * illumination[coords])
-    psf_current = psf_guass(w=psf_window_w,
-                            h=psf_window_h,
                             sigma=sigma)
     # psf_current = psf_guass(w=psf_window_w,
     #                         h=psf_window_h,

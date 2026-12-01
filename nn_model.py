@@ -226,13 +226,6 @@ if(BUILD_MODEL):
         # model.add(Flatten())
         # model.add(Dropout(0.5))
         # model.add(Dense(100, activation='relu'))
-        model.compile(loss='mean_squared_error',
-                      optimizer='adam',
-                      metrics=[metrics.mae, metrics.accuracy])
-        # loss = keras.optimizers.Adadelta()
-        # model.compile(loss='mean_squared_error',
-        #               optimizer=loss,
-        #               metrics=['accuracy'])
         model.compile(loss='logcosh',
                       optimizer='sgd',
                       metrics=['accuracy'])
