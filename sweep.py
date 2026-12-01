@@ -26,9 +26,9 @@ import pandas as pd
 
 import simulate_demo as sd
 
-# Categorical slots 1-7, fixed order (validated: dataviz validate_palette.js, light mode)
-COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
-MARKERS = ["o", "s", "^", "D", "v", "P", "X"]
+# Categorical slots 1-8, fixed order (validated: dataviz validate_palette.js, light mode)
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*"]
 INK, INK_2, GRID = "#1f1f1f", "#6b6b6b", "#e6e6e6"
 
 

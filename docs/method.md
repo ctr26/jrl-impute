@@ -88,6 +88,7 @@ Every nuked row has only its coordinates observed. So, apart from the sklearn im
 | `rbf` | `scipy.interpolate.RBFInterpolator`, thin-plate spline | yes | Exact at beads, smooth in between |
 | `pca_rbf` | PCA (5 PCs) of bead patches, then RBF on the PC scores | yes | The `airy_get_psf.py` idea. ≈ `rbf` (Lemma below) |
 | `gp` | `GaussianProcessRegressor`, `C·RBF(ℓ) + White`, 2 optimiser restarts; targets centred on the mean bead patch and scaled by one global sd | yes | ℓ is in field widths, bounded to [0.02, 10]; fitted ℓ ≈ 0.1–0.2 (below) |
+| `rbf_cv` | `rbf` with `smoothing` picked by 5-fold CV over the beads, grid `{0} ∪ 10^[-8, 1]` (20 values) | yes | Held-out target is the *measured* bead patch: its noise is independent and zero-mean, so CV error = PSF error + a constant. Picks `smoothing = 0` on exact beads |
 
 After imputing, every method's patches are projected back onto valid PSFs: clipped to `≥ 0`, renormalised to sum 1, with a mean-bead-PSF fallback for rows that sum to zero.
 
@@ -316,15 +317,52 @@ Tables: [`figures/noise_tables.md`](figures/noise_tables.md), generated from the
 - **Even `mean` gets worse at 10² photons** (−0.038 vs −0.018): it keeps the noisy bead rows in `H̃`.
 - **Practical reading** *(simulated, 7×7 Gaussian PSFs, 100 beads)*: at about 10⁴ photons per bead `gp` still beats RL with the true `H` (ΔSSIM +0.0010, vs +0.0013 on exact beads); at 10³ photons, use `gp` with refitted bead rows. Do not use exact interpolation (`rbf`) on noisy beads without smoothing.
 - *Caveats*:
-  - Photon counts are per 7×7 bead patch with no background, so they flatter real beads at the same count.
-  - `rbf` runs with `smoothing=0`. A tuned smoothing (e.g. by leave-one-out) was not tried and could close much of its gap.
+  - Photon counts are per 7×7 bead patch with no background, so they flatter real beads at the same count. Background and read noise are in the next section.
+  - `rbf` runs with `smoothing=0`. The tuned version, `rbf_cv`, is in the next section.
   - `pca_rbf` keeps 5 PCs at every noise level; fewer PCs would smooth more.
+
+### Camera noise on beads and tuned `rbf` smoothing
+
+Commands (about 12 min each on 4 cores, run in parallel):
+
+```
+python sweep_noise.py --outdir docs/figures
+python sweep_noise.py --outdir docs/figures --background 10 --read-noise 2 --prefix noise_camera
+```
+
+- **Camera noise model** (`measure_beads(..., background, read_noise)`): each bead-patch pixel records `Poisson(photons · psf + b) + N(0, σ_r²)` electrons, then `b` is subtracted as a *known* offset (calibrated from a background frame) and the patch is renormalised. Pixels can go negative; the imputers see these unclipped rows, so the bead measurement stays unbiased. Here `b = 10` photons per pixel (490 per 7×7 patch) and `σ_r = 2 e⁻` (sCMOS-like). With `b = σ_r = 0` the draws are identical to the photon-only model.
+- **`rbf_cv`**: `rbf` with its smoothing picked per fit by 5-fold CV on the beads (see [Imputers](#imputers)). With refit on, it also smooths the bead rows.
+- **Photon-only sweep re-run** with `rbf_cv` added. Every other imputer reproduces the previous table exactly.
+
+![Camera noise](figures/noise_camera.png)
+
+Tables: [`figures/noise_tables.md`](figures/noise_tables.md) (photon only, now with `rbf_cv`) and [`figures/noise_camera_tables.md`](figures/noise_camera_tables.md). ΔSSIM vs the true-`H` oracle, bead rows refitted, mean over 5 seeds (photon only / camera noise):
+
+| imputer | 10² | 10³ | 10⁴ | 10⁵ | exact |
+|---|---|---|---|---|---|
+| mean | −0.038 / −0.078 | −0.019 / −0.020 | −0.018 | −0.018 | −0.018 |
+| rbf | −0.086 / −0.216 | −0.015 / −0.028 | −0.0020 / −0.0017 | −0.0004 | −0.0002 |
+| **rbf_cv** | −0.013 / −0.033 | −0.0032 / −0.0057 | −0.0011 / −0.0008 | −0.0003 / −0.0004 | −0.0002 |
+| pca_rbf | −0.047 / −0.131 | −0.0059 / −0.0100 | −0.0005 / −0.0008 | −0.0003 | −0.0002 |
+| **gp** | −0.007 / −0.026 | −0.0005 / −0.0017 | +0.0012 (5/5) | +0.0014 (5/5) | +0.0014 (5/5) |
+
+**Reading.**
+
+- **Tuning closes most of `rbf`'s gap.** With refit, `rbf_cv` cuts `rbf`'s SSIM loss about 7× at 10² photons (−0.086 → −0.013) and 5× at 10³ (−0.015 → −0.003), photon-only. At 10² and 10³ photons it ties `gp` for the lowest PSF RMSE in both noise models (within 2 %). On exact beads CV picks `smoothing = 0`, so `rbf_cv` = `rbf` there.
+- **`gp` still gives the best image at every level**, and still beats the oracle 5/5 from 10⁴ photons with camera noise. `rbf_cv` never beats the oracle. So the `gp` lead over `rbf` on noisy beads was mostly, but not only, missing smoothing. A plausible reason for the rest: one CV-picked smoothing for all PSF pixels, against the GP's fitted length scale and noise term. *Not tested.*
+- **Camera noise matters only for dim beads.** At ≥ 10⁴ photons every imputer is within 0.0005 SSIM of the photon-only result. At 10³ losses roughly double (`gp` −0.0005 → −0.0017). At 10², 490 background photons swamp 100 signal photons: every imputer loses 2–3× more, and `rbf`, `pca_rbf` and `knn` fall well below `mean`.
+- **Refitting bead rows matters more with camera noise.** `gp` at 10² photons: −0.075 as measured, −0.026 refitted (photon only: −0.025 → −0.007). `rbf_cv`: −0.080 → −0.033.
+- **Practical reading** *(simulated; 7×7 Gaussian PSFs, 100 beads, known background)*: with a realistic camera, about 10⁴ photons per bead is enough for `gp` to beat RL with the true `H`; at 10³, refit with `gp` (or `rbf_cv`, about 4× faster to fit: median 0.6 s vs 2.5 s per fit in this sweep, CV included). Below ~10³ photons per bead over a 10 photons/px background, no imputer recovers the PSF field well.
+- *Caveats*:
+  - The background is subtracted as a known constant. Estimating it from the data (e.g. the patch border) would add error, most at low photon counts.
+  - One `(b, σ_r)` setting, no dark current, no pixel gain variation, no EM gain.
+  - `rbf_cv` uses one smoothing for all 49 PSF pixels; per-pixel or per-PC smoothing was not tried. `pca_rbf` still uses untuned `rbf` with 5 PCs.
 
 ## Open directions
 
 All of these use simulated data only.
 
-- **Noisy bead PSFs, next steps** (first pass done above): tuned RBF smoothing and number of PCs; background and read noise; noise × bead count.
+- **Noisy bead PSFs, next steps** (photon noise, camera noise and tuned `rbf` smoothing done above): estimated (not known) background; number of PCs and tuned smoothing inside `pca_rbf`; noise × bead count.
 - **Harder PSF fields**: anisotropic or astigmatic, off-centre aberration, non-Gaussian (Airy) patches.
 - **Bead placement**: compare a grid, random placement and placement weighted towards the field edge.
 - **Larger fields**: 128² and up. `H` now builds in milliseconds, so RL is the remaining cost.
