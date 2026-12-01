@@ -10,17 +10,19 @@
 | # | Question | Data | Headline |
 |---|---|---|---|
 | E1 | Which estimator recovers a PSF field from sparse noisy beads? | Simulated pupil fields, centred and decentred | Physics 30–50× better when the model is right; the hybrid is best when it is wrong (≤ 2× over baselines) |
-| E2 | Does PSF-field accuracy matter after Richardson–Lucy? | `cells3d` objects, simulated optics | <!-- E2 --> |
+| E2 | Does PSF-field accuracy matter after Richardson–Lucy? | `cells3d` objects, simulated optics | *Not run yet* (script and checkpointing are in place) |
 | E3 | Can the field be recovered **blind** (no beads)? | `cells3d` with a defocus triplet | **Yes, with diversity:** blind Zernike-quad gives 5.8% field error vs 5.1% from 32 beads, within 0.2 dB of the oracle. Without diversity it stays at the initial guess (31.5%) |
 | E4 | How do the baselines place on a public benchmark? | **WaveDiff Euclid-like** PSF field (Liaudat 2023) | Our PSFEx-like baseline reproduces the published PSFEx (9.1% vs 9.5%); PCA+GP 4.2% beats published RCA/MCCD |
-| E5 | Does it hold on **real** field-dependent PSFs? | **localize-psf** widefield beads (Zenodo) | <!-- E5 --> |
+| E5 | Which estimator predicts held-out bead PSFs at realistic optics? | **Simulated** widefield beads (NA 1.3), decentred truth, Poisson noise | Physics wins with few beads (3.1% vs 7.9% for PCA+RBF at n = 8); the hybrid is best at n = 128 (1.6%); physics plateaus at ~2.3% because the truth is outside its model class |
+| E5-real | Does the physics premise hold on **real** beads? | **localize-psf** widefield beads (Zenodo) | Premise checks only: focus field is tilt + curvature (11 nm residual), twin flip is exact. The estimator comparison was not run; the project now uses simulated beads only |
 
 ```mermaid
 flowchart LR
   E1["E1 sim: field recovery"] --> E2["E2 sim: deconvolution quality"]
   E1 --> E3["E3 sim: blind + diversity"]
   E4["E4 public benchmark (WaveDiff)"] -. "validates baselines" .-> E1
-  E5["E5 real beads (localize-psf)"] -. "tests physics premise" .-> E1
+  E1 --> E5["E5 sim: held-out beads, realistic optics"]
+  E5r["E5-real beads (localize-psf)"] -. "tests physics premise" .-> E1
 ```
 
 **Estimators compared** (`experiments/psf_fields.py`):
@@ -83,7 +85,7 @@ Relative L2 error, mean of 3 seeds:
 - **Fields compared:** each E1 estimator's field, recovered from the same 32 beads; the oracle; and rank-r product-convolution approximations of the true field (PROOFS T3/T4).
 - **Scoring:** PSNR at a fixed 40 RL iterations, and the best over {10, 20, 40, 80, 160} iterations (oracle stopping).
 
-<!-- E2 RESULTS -->
+*Not run yet.* `results/e2*` will appear here once the full run finishes.
 
 ---
 
@@ -157,9 +159,38 @@ Results (`results/e3_summary.md`; decentred L1 field, 96² crop, 2000 peak photo
 
 ---
 
-## E5: Real field-dependent PSFs: held-out bead prediction
+## E5: Held-out bead prediction on simulated widefield beads
 
-`uv run experiments/e5_real_beads.py` → `results/e5.csv`, `results/e5_summary.md`
+`uv run experiments/e5_sim_beads.py` → `results/e5_sim.csv`, `results/e5_sim.png`, `results/e5_sim_summary.md` (full run 71 min; `--quick` for a smoke run)
+
+**Why simulated.** Same protocol, optics, estimators and metric as E5-real below, but the truth is known, so the error against the noise-free PSF and an exact shot-noise floor can be reported.
+
+**Simulation.**
+- Optics: NA 1.3, λ 0.515 µm, 65 nm pixels, 21×21 windows; scalar pupil, Noll 2–22; extra Gaussian blur σ = 1.1 px.
+- Field: `truth_field(kind="decentred")` (Seidel + nodal terms, trefoil, quartic defocus, smooth random residual), so the truth is **outside** both the polynomial and the physics model classes.
+- Beads: 527 at random positions (200 held out, 327 pool); stage defocus −0.5, 0, +0.5 µm; random sub-pixel offset; log-normal flux (median 6×10⁴ photons); background 100 photons/px; Poisson noise.
+
+**Results** (mean relative L2 against the **noise-free** truth, mean over repeats; full tables with ± std and the noisy-target metric in `results/e5_sim_summary.md`):
+
+| method | n = 8 | n = 32 | n = 128 | n = 327 |
+|---|---|---|---|---|
+| mean (invariant) | 0.099 | 0.094 | 0.092 | 0.092 |
+| IDW kNN | 0.081 | 0.057 | 0.035 | 0.027 |
+| PCA+RBF (Gentile13) | 0.079 | 0.042 | 0.019 | 0.014 |
+| PCA+GP (PIFF-like) | 0.086 | 0.047 | 0.019 | 0.014 |
+| physics: Zernike quad + const | **0.031** | **0.027** | 0.023 | not run |
+| hybrid: physics + GP residual | 0.036 | 0.028 | **0.016** | not run |
+
+- **Few beads: physics wins** by 2.5× at n = 8 and 1.6× at n = 32.
+- **Many beads: the hybrid wins.** Physics plateaus near 0.023 (model misspecification); the GP residual removes most of that by n = 128. PCA+RBF/GP reach 0.014 at n = 327, where physics and hybrid were not run (as in E5-real).
+- Physics recovered the true blur (1.1 px) in every fit.
+- *Caveat:* against the **noisy** held-out bead, the best methods sit within ~0.01 of the shot-noise floor (≈ 0.045) from n = 64 on, so the noisy-target metric barely separates them there. Use the noise-free column.
+
+---
+
+## E5-real: Real field-dependent PSFs (premise checks only)
+
+`uv run experiments/e5_real_beads.py` (needs the Zenodo download below; no results are committed)
 
 **Data.** localize-psf `bead_data.zarr.zip` (Brown et al., QI2lab; Zenodo 10.5281/zenodo.10022862, CC-BY-4.0):
 - widefield, NA 1.3, 65 nm pixels;
@@ -176,7 +207,7 @@ Results (`results/e3_summary.md`; decentred L1 field, 96² crop, 2000 peak photo
 - **The twin ambiguity is real.** Flipping the defocus direction gives an identical cost (469360.63), and the fitted coefficients flip exactly on the even modes (Z4–6, Z11–15, Z22) while the odd modes (Z7–10, Z16–17) are unchanged. That matches PROOFS T6.
 - **A scalar pupil model needs extra blur on real data.** Without it, the in-focus residual is 29%; with σ ≈ 1.0–1.2 px (65–78 nm, roughly bead size, pixel integration and vectorial broadening), it falls to 8–9%.
 
-<!-- E5 RESULTS -->
+*The held-out estimator comparison on real beads was not run.* By project decision the comparison uses simulated beads only (E5 above); the script is kept for reference.
 
 ---
 
@@ -195,7 +226,8 @@ uv run experiments/e1_psf_field_recovery.py
 uv run experiments/e2_deconvolution.py
 uv run experiments/e3_blind.py --size 96 --outer 8
 uv run experiments/e4_wavediff_benchmark.py
-uv run experiments/e5_real_beads.py
+uv run experiments/e5_sim_beads.py
+uv run experiments/e5_real_beads.py   # optional: real-data premise checks
 ```
 
 MD5 checksums: `train…id_001.npy` 0a21bc03…, `test…id_001.npy` 88b04f82…, `bead_data.zarr.zip` ef682fe2….

@@ -12,13 +12,13 @@
 
 **Open questions raised.**
 1. Is there anything better than PCA eigen-PSFs? PCA "isn't principled for microscopy".
-   → [RESEARCH.md §2–4](RESEARCH.md), [PROOFS.md T3](PROOFS.md#t3-pca-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)
+   → [RESEARCH.md §2–4](RESEARCH.md), [PROOFS.md T3](PROOFS.md#t3-truncated-svd-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)
 2. Zernikes were considered but "seem weak".
    → strong as a *parametrisation of field dependence* (Hopkins), weak as a *linear PSF basis* ([PROOFS.md T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit))
 3. Statistics-based PSF variation seems interesting.
    → astronomy PSF-field literature (PSFEx, RCA/MCCD, PIFF, WaveDiff); GP/kriging ([RESEARCH.md §3](RESEARCH.md))
 4. Conjecture: coefficients on orthogonal vectors will be smooth, but this was never proved.
-   → **proved** ([PROOFS.md T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness-your-conjecture))
+   → **proved** ([PROOFS.md T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness))
 5. How to use smooth, orthogonal, summed convolving PSFs for **blind** deconvolution, i.e. to extract sensible PSFs?
    → [RESEARCH.md §5](RESEARCH.md)
 6. What about PSFs that are hard to measure: **STED, SIM**?

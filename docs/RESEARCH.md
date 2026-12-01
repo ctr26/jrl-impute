@@ -11,7 +11,7 @@
 ## 1. Short answers
 
 - **PCA isn't unprincipled, but it's the wrong model class.**
-  - Computed over the *whole field*, PCA/SVD is exactly the Hilbert–Schmidt-optimal rank-r product-convolution operator ([T3](PROOFS.md#t3-pca-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)).
+  - Computed over the *whole field*, the *uncentred* truncated SVD is exactly the Hilbert–Schmidt-optimal rank-r product-convolution operator under a periodic boundary (under a zero boundary it minimises an upper bound) ([T3](PROOFS.md#t3-truncated-svd-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)).
   - The PSF field, though, is a *curved 2-D surface* through pixel space, so its linear rank grows quickly: 27% HS error at rank 8 in our aberrated simulation.
   - PCA on *beads* also weights the field by wherever the beads happened to land.
 - **Zernikes are weak as a PSF basis, strong as a parametrisation of *field dependence*.**
@@ -25,7 +25,7 @@
   - *But* polynomial structure is **not** inherited by PCA coefficients. Only the Zernike coefficients are polynomial in `y`.
 - **Statistical PSF-field modelling is mature in astronomy.** PSFEx (polynomials), RCA/MCCD (low-rank + graph-smooth + positive), PIFF (Gaussian-process interpolation) and WaveDiff (differentiable optics + data-driven residual) are the closest prior art. On the theory side, Bigot–Escande–Weiss give **minimax rates** for estimating an operator from scattered impulse responses (i.e. beads).
 - **Blind deconvolution becomes well-posed once the PSF family is low-dimensional *and* you have diversity.**
-  - In focus, the signs of the even aberrations are exactly unidentifiable ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)).
+  - In focus, the even part of the phase is determined only up to one global sign flip (`φ_even → −φ_even`) ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)).
   - A widefield **z-stack is phase diversity** for free.
   - So jointly estimate the object plus ~5–20 physical parameters, not a free-form PSF.
 - **STED and SIM:** factor the effective PSF into **measurable physics** plus **a few scalars** you can fit blind.
@@ -67,7 +67,7 @@ flowchart TB
 |---|---|---|---|
 | Tiles | constant per tile | trivial | seams; no smoothness |
 | Convex PSF interpolation | `Σ_b w_b(y) h_b` | keeps positivity and unit mass; error ≤ `2L_a`·spacing ([T5](PROOFS.md#t5-interpolation-error-from-beads)) | first order only; needs dense beads |
-| Product-convolution (PCA/SVD) | `Σ_i c_i(y) e_i` | HS-optimal linear model ([T3](PROOFS.md#t3-pca-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)); fast via FFT ([T4](PROOFS.md#t4-product-convolution-operator-and-adjoint-what-richardsonlucy-needs)) | rank grows with aberration strength; bead-weighted |
+| Product-convolution (PCA/SVD) | `Σ_i c_i(y) e_i` | HS-optimal linear model ([T3](PROOFS.md#t3-truncated-svd-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model)); fast via FFT ([T4](PROOFS.md#t4-product-convolution-operator-and-adjoint-what-richardsonlucy-needs)) | rank grows with aberration strength; bead-weighted |
 | Statistical fields (RCA, GP) | low-rank with smooth / GP coefficients | uncertainty; smoothness prior | no physics; positivity must be enforced |
 | **Physics (pupil + Hopkins)** | `|𝓕[P e^{iΣ a_j(y) Z_j}]|²`, `a_j` polynomial | ~5–20 parameters; data-efficient; interpretable | misspecification bias ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)); nonconvex fit |
 | **Hybrid** | physics + non-parametric residual | error → 0 with more beads; data-efficient | more machinery |
@@ -79,7 +79,7 @@ flowchart TB
 Wide-field weak-lensing surveys need PSFs at *every* galaxy but measure them only at *stars*, the
 exact analogue of beads. Their approaches, from least to most principled:
 
-1. **Polynomial in position, per PSF pixel or per PCA coefficient** (PSFEx; Jee+ 2007 for HST/ACS). This is effectively what `impute_psfs(method="poly")` does. Limitation ([T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness-your-conjecture)): coefficients are smooth but not polynomial.
+1. **Polynomial in position, per PSF pixel or per PCA coefficient** (PSFEx; Jee+ 2007 for HST/ACS). This is effectively what `impute_psfs(method="poly")` does. Limitation ([T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness)): coefficients are smooth but not polynomial.
 2. **Gaussian-process / kriging interpolation** of PSF parameters (PIFF; Gentile+ 2013 compare interpolators). This gives *uncertainty*, which can be propagated into deconvolution as a PSF prior.
 3. **Constrained matrix factorisation** (RCA, Ngolè+ 2016; MCCD).
    - Stack the observed PSFs as `M ≈ S A`.
@@ -91,7 +91,7 @@ exact analogue of beads. Their approaches, from least to most principled:
 **Theory:** Bigot, Escande and Weiss treat "estimate a spatially varying operator from a few scattered
 impulse responses" as nonparametric regression. Under Sobolev smoothness of the field `y ↦ h_y`, their
 estimator attains minimax rates. [T1](PROOFS.md#t1-phase-to-psf-is-2-lipschitz-l1-psf-vs-rms-phase) +
-[T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness-your-conjecture) are what
+[T2](PROOFS.md#t2-any-fixed-orthonormal-basis-inherits-the-fields-smoothness) are what
 connect *optics* (smooth aberrations) to *their assumption* (a smooth PSF field). Debarnot, Escande,
 Mangeat and Weiss then applied this line of work to **learning low-dimensional models of microscopes** from bead images.
 
@@ -123,11 +123,11 @@ flowchart LR
    - For misaligned systems, add the linear terms from nodal aberration theory.
    - Exclude tip/tilt: they are translations, handled by registration or absorbed by the object.
 2. **Fit `θ` by Poisson likelihood** on bead z-stacks through a differentiable pupil model (PyTorch/JAX).
-   - T6 shows a *known defocus diversity* is needed to fix the signs of the even aberrations.
+   - T6 shows a *known defocus diversity* is needed to fix the global sign of the even part of the phase.
    - Depth: add Gibson–Lanni / refractive-index-mismatch terms if imaging into the sample.
 3. **Model the residual non-parametrically.** Fit a GP or convex-weight interpolation to the phase or PSF residual at beads. This removes misspecification bias as bead density grows (T6: 8.6% error from a deliberately misspecified model).
 4. **Compress for speed.** Evaluate the fitted field on a *uniform* grid, take the SVD, and keep `r` components.
-   - [T3](PROOFS.md#t3-pca-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model) guarantees HS error `√Σ_{i>r} σ_i²`, so you *choose* `r` from a tolerance.
+   - [T3](PROOFS.md#t3-truncated-svd-of-the-whole-field-is-the-hilbertschmidt-optimal-product-convolution-model) guarantees HS error `√Σ_{i>r} σ_i²` (periodic boundary; an upper bound otherwise), so you *choose* `r` from a tolerance.
    - This is where PCA belongs: as an **operator compression** of a *model*, not as the model itself.
 5. **Deconvolve** with RL using `H x = Σ e_i ⊛ (c_i · x)` and `Hᵀ y = Σ c_i · (e_i ⋆ y)` ([T4](PROOFS.md#t4-product-convolution-operator-and-adjoint-what-richardsonlucy-needs)). That is `r` FFT pairs per iteration.
 
@@ -142,7 +142,7 @@ Each term is separately measurable: hold out beads, and read the SVD tail.
 ### Why naive blind fails
 - **Trivial solution:** `h = δ`, `x = b`. A free-form PSF can always absorb the blur into the object.
 - **Scale and shift:** `(αx, h/α)` and `(x(· − s), h(· + s))` give identical data. Fix the scale with `‖h‖₁ = 1` and drop tip/tilt.
-- **Twin ambiguity** of even aberrations in focus: exact ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)).
+- **Twin ambiguity** in focus: one global sign flip of the even part of the phase, exact ([T6](PROOFS.md#t6-identifiability-and-the-parametric-physics-fit)).
 
 ### What makes it well-posed
 1. **Low-dimensional physical PSF family.** A PSF field with ~5–20 parameters cannot collapse to `δ`.
@@ -228,6 +228,9 @@ flowchart LR
 
 *Verification (2026-09-25):* all entries checked against Crossref / arXiv / ADS / publisher pages
 (abstract level). ✎ marks entries corrected during verification.
+*Re-check (2026-12-01):* all 51 DOIs resolve on Crossref with matching title, authors, journal, volume and pages;
+the 3 arXiv IDs and the ADS bibcode resolve to the stated works. Entries with no author-year mention in the
+text are cited through the method or tool name (e.g. Miniscope3D, PSFEx, PIFF, RCA, MCCD, uiPSF, fairSIM) or are background reading.
 
 **Spatially varying operators and PSF interpolation**
 1. Nagy, J.G. & O'Leary, D.P. Restoring images degraded by spatially variant blur. *SIAM J. Sci. Comput.* 19(4):1063–1082, 1998. doi:10.1137/S106482759528507X
@@ -242,7 +245,7 @@ flowchart LR
 10. Debarnot, V., Escande, P., Mangeat, T. & Weiss, P. Learning low-dimensional models of microscopes. *IEEE Trans. Comput. Imaging* 7:178–190, 2021. doi:10.1109/TCI.2020.3048295
 11. Yanny, K. et al. Miniscope3D: optimized single-shot miniature 3D fluorescence microscopy. *Light Sci. Appl.* 9:171, 2020. doi:10.1038/s41377-020-00403-7
 12. Yanny, K., Monakhova, K., Shuai, R.W. & Waller, L. Deep learning for fast spatially varying deconvolution. *Optica* 9(1):96–99, 2022. doi:10.1364/OPTICA.442438
-13. Kohli, A. et al. Ring deconvolution microscopy: exploiting symmetry for efficient spatially varying aberration correction. *Nat. Methods*, 2025. doi:10.1038/s41592-025-02684-5. arXiv:2206.08928. **Prior art for Seidel/Hopkins-parametrised fields.**
+13. Kohli, A. et al. Ring deconvolution microscopy: exploiting symmetry for efficient spatially varying aberration correction. *Nat. Methods* 22:1311–1320, 2025. doi:10.1038/s41592-025-02684-5. arXiv:2206.08928. **Prior art for Seidel/Hopkins-parametrised fields.**
 14. Temerinac-Ott, M. et al. Multiview deblurring for 3-D images from light-sheet-based fluorescence microscopy. *IEEE TIP* 21(4):1863–1873, 2012. doi:10.1109/TIP.2011.2181528
 15. Toader, B. et al. Image reconstruction in light-sheet microscopy: spatially varying deconvolution and mixed noise. *J. Math. Imaging Vis.* 64:968–992, 2022. doi:10.1007/s10851-022-01100-3
 

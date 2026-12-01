@@ -32,6 +32,28 @@ def test_static_forward_matrix_matches_convolution():
                                atol=1e-12)
 
 
+def test_static_forward_matrix_matches_convolution_for_asymmetric_psf():
+    """Column convention holds for any single PSF, not only centrosymmetric ones."""
+    rng = np.random.default_rng(3)
+    psf = rng.random((K, K))
+    psf /= psf.sum()
+    H = J.forward_matrix(np.repeat(psf[None], np.prod(SHAPE), axis=0), SHAPE)
+    x = rng.random(SHAPE)
+    np.testing.assert_allclose(J.blur(x, H), ndimage.convolve(x, psf, mode="constant"),
+                               atol=1e-12)
+
+
+def test_product_convolution_matches_sparse_for_asymmetric_psfs():
+    rng = np.random.default_rng(4)
+    psfs = rng.random((np.prod(SHAPE), K, K))
+    psfs /= psfs.sum(axis=(1, 2), keepdims=True)
+    H = J.forward_matrix(psfs, SHAPE)
+    op = J.ProductConvolution(psfs, SHAPE, rank=K * K)
+    x, y = rng.random(SHAPE), rng.random(SHAPE)
+    np.testing.assert_allclose(op.matvec(x), J.blur(x, H), atol=1e-10)
+    np.testing.assert_allclose(op.rmatvec(y), (H.T @ y.ravel()).reshape(SHAPE), atol=1e-10)
+
+
 def test_varying_forward_matrix_columns_are_point_responses(varying):
     """Column v of H is the image of a point source at v (not row v: that is H^T)."""
     psfs, H = varying
