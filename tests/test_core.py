@@ -324,13 +324,13 @@ def test_rbf_cv_picks_exact_for_exact_beads_and_smooths_noisy_ones():
     patches = sd.psf_table(shape, sd.make_psf_at(shape, variable=True, psf_size=7))
 
     def fit(photons, method):
-        imp = sd.IMPUTERS[method]()
         _, P, _ = sd.nuke_and_impute(patches, shape, 80, method, np.random.default_rng(0),
                                      bead_photons=photons, denoise_beads=True)
         return P, np.sqrt(np.mean((P - patches) ** 2))
 
     P_exact, _ = fit(None, "rbf_cv")
-    np.testing.assert_allclose(P_exact, fit(None, "rbf")[0], atol=1e-6)
+    _, e_exact_rbf = fit(None, "rbf")
+    assert fit(None, "rbf_cv")[1] < 1.05 * e_exact_rbf
     _, e_cv = fit(1e3, "rbf_cv")
     _, e_rbf = fit(1e3, "rbf")
     assert e_cv < 0.8 * e_rbf

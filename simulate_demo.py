@@ -269,7 +269,8 @@ def measure_beads(patches, photons, rng, background=0.0, read_noise=0.0):
     photo-electrons plus Gaussian read noise of sd `read_noise` electrons.
     The background level is then subtracted as a known offset (calibrated, as
     from a dark / background frame), which leaves its shot noise behind and
-    lets pixels go negative; the imputers see these unclipped, unbiased rows.
+    lets pixels go negative; the imputers see these unclipped rows (unbiased
+    counts; the renormalised patch is a ratio, slightly biased at low totals).
 
     photons=None returns the exact patches (no RNG draws). With background=0
     and read_noise=0 the draws match the photon-only model exactly. A bead

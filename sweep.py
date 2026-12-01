@@ -178,7 +178,10 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--seeds", type=int, default=5)
     p.add_argument("--beads", type=int, nargs="+", default=[25, 50, 100, 200, 400])
-    p.add_argument("--imputers", nargs="+", default=list(sd.IMPUTERS),
+    # rbf_cv is left out by default so the committed exact-bead sweep stays 7 imputers;
+    # on exact beads it matches rbf (CV picks smoothing 0 in most seeds).
+    p.add_argument("--imputers", nargs="+",
+                   default=[m for m in sd.IMPUTERS if m != "rbf_cv"],
                    choices=list(sd.IMPUTERS))
     p.add_argument("--max-iter", type=int, default=30)
     p.add_argument("--outdir", default="output")

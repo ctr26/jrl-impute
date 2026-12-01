@@ -1,6 +1,6 @@
 """Sweep imputers x bead photon counts x seeds: how bead measurement noise hurts.
 
-Run:  python sweep_noise.py --outdir docs/figures      # 100 beads, 5 seeds, ~8 min
+Run:  python sweep_noise.py --outdir docs/figures      # 100 beads, 5 seeds, ~6-12 min
       python sweep_noise.py --outdir docs/figures --background 10 --read-noise 2 \
           --prefix noise_camera                          # camera noise on the beads
       python sweep_noise.py --seeds 2 --photons 1e3 exact --imputers mean gp
