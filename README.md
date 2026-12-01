@@ -34,7 +34,7 @@ python sweep.py --outdir docs/figures                    # 7 imputers × 5 bead 
 python sweep_noise.py --outdir docs/figures              # 7 imputers × 5 photon levels × 2 settings × 5 seeds, ~6 min
 python sweep.py --psf-field aberrated --outdir docs/figures/aberrated        # astigmatism + coma field
 python sweep_noise.py --psf-field aberrated --outdir docs/figures/aberrated
-python -m pytest                                         # 42 tests, ~15 s
+python -m pytest                                         # 44 tests, ~15 s
 ```
 
 - **Outputs** go to `output/`. It is git-ignored, apart from two legacy figures that were already committed (`H_fixed.png`, `H_nuked.png`); the demo doesn't overwrite them.
@@ -82,9 +82,9 @@ PSF shape, not just width, changes across the field: off-axis astigmatism, coma 
 
 ![Aberrated PSF field](docs/figures/aberrated/psf_field.png)
 
-- **`gp` keeps its lead**: lowest PSF RMSE everywhere, best ΔSSIM at every photon level with refitted beads (−0.002 at 10² photons).
+- **`gp` keeps its lead**: lowest PSF RMSE everywhere, best ΔSSIM at ≤ 10⁴ photons with refitted beads (−0.002 at 10² photons); `rbf` edges it by ≤ 0.0002 on near-exact beads.
 - **But it no longer beats the true `H`** (ΔSSIM 0.0000 vs +0.001 on the radial field), so that bonus looks like a side-effect of mis-fitting the radial field.
-- **`pca_rbf` ≠ `rbf` any more**: 5 PCs can't span shape changes. `poly` becomes second-best because Seidel terms are polynomial in field position.
+- **`pca_rbf` ≠ `rbf` any more**: 5 PCs can't span shape changes. `poly` becomes second-best on dim beads (10²–10³ photons) because Seidel terms are polynomial in field position.
 - *Caveat*: a smooth Seidel field suits a smooth GP prior; fields with local structure are untested.
 
 ## Docs

@@ -24,9 +24,11 @@ the PSF is a near-diffraction-limited Airy core.
 
 import numpy as np
 
-# Coefficients are waves at the farthest corner (h = 1). Chosen so that
-# corner PSF still keeps about 70 % of its energy in a 7x7 patch (on axis: 90 %)
-# while its ellipticity reaches 0.3-0.4 and its centroid moves 0.4-0.6 px.
+# Coefficients are waves at the farthest corner (h = 1). Chosen so that the
+# corner PSFs still keep about 70 % of their energy in a 7x7 patch (on axis: 90 %)
+# while their ellipticity reaches 0.2-0.46 and their centroid moves 0.5-0.66 px.
+# At a fixed h, ellipticity is higher on the diagonals than along the pixel
+# axes: an artefact of the square crop and pixel grid, not of the optics.
 DEFAULTS = dict(w_ast=0.5, w_coma=0.4, w_curv=0.1, axis=(0.25, -0.2),
                 pupil_n=64, pupil_radius=16)
 
@@ -37,7 +39,7 @@ def pupil_psf(h, phi, k=7, w_ast=0.5, w_coma=0.4, w_curv=0.1, pupil_n=64,
 
     pupil_n / pupil_radius sets the sampling: the Airy first zero falls at
     1.22 * pupil_n / (2 * pupil_radius) px, about 2.4 px at the defaults
-    (in-focus Gaussian-equivalent sigma about 0.85 px).
+    (in-focus Gaussian-equivalent sigma about 0.96 px).
     """
     y, x = (np.mgrid[:pupil_n, :pupil_n] - pupil_n / 2) / pupil_radius
     rho, theta = np.hypot(x, y), np.arctan2(y, x)
