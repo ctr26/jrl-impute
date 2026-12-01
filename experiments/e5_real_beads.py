@@ -46,6 +46,7 @@ import psf_fields as pf  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "localize_psf" / "bead_data.zarr.zip"
 OUT = ROOT / "results"
+CACHE = ROOT / "data" / "cache" / "e5_rows.csv"       # per-unit checkpoint (gitignored)
 warnings.filterwarnings("ignore")
 
 NA, LAM, N_IMM, DX, DZ = 1.3, 0.515, 1.51, 0.065, 0.2496
@@ -302,8 +303,14 @@ def main():
         k = K
 
     n_all = len(pool)
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    if CACHE.exists():                                   # resume after an interruption
+        rows = pd.read_csv(CACHE).to_dict("records")
+    done = {(r["train_beads"], r["rep"]) for r in rows}
     for n in (8, 16, 32, 64, 128, n_all):
         for rep in range(3 if n < n_all else 1):
+            if (n, rep) in done:
+                continue
             tr = np.random.default_rng(rep).choice(pool, n, replace=False)
             b = Beads(tr)
             preds = {}
@@ -334,6 +341,7 @@ def main():
                                  seconds=secs))
             print(f"n={n} rep={rep}: " + ", ".join(f"{r['method'][:18]}={r['rel_err']:.4f}"
                                                    for r in rows[-len(preds):]), flush=True)
+            pd.DataFrame(rows).to_csv(CACHE, index=False)
 
     # noise floor: two independent in-focus-adjacent planes are not replicates; use a
     # Poisson estimate instead (counts in ADU ~ photons x gain; gain unknown -> upper bound)

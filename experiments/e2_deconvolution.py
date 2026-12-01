@@ -34,6 +34,7 @@ import jrl_impute as J  # noqa: E402
 import psf_fields as pf  # noqa: E402
 
 OUT = Path(__file__).resolve().parents[1] / "results"
+CACHE = Path(__file__).resolve().parents[1] / "data" / "cache" / "e2"   # per-unit checkpoints (gitignored)
 warnings.filterwarnings("ignore")
 
 
@@ -95,6 +96,9 @@ def main(argv=None):
     ap.add_argument("--ranks", nargs="+", type=int, default=[1, 4, 8, 16])
     a = ap.parse_args(argv)
     OUT.mkdir(exist_ok=True)
+    global CACHE
+    CACHE = CACHE / (f"s{a.size}_b{a.beads}_p{'-'.join(f'{p:g}' for p in a.photons)}"
+                     f"_r{'-'.join(map(str, a.ranks))}")
 
     o = pf.Optics()
     objs = objects(a.size)
@@ -111,9 +115,14 @@ def main(argv=None):
         print(f"[{field}] true field + H: {time.time() - t0:.1f} s, nnz={H_true.nnz:,}")
         beads = pf.simulate_beads(o, afun, a.beads, np.random.default_rng(0))
 
+        CACHE.mkdir(parents=True, exist_ok=True)
+        tag = lambda name: (field + "__" + name).replace(" ", "_").replace("/", "_")  # noqa: E731
+        is_done = lambda name: (CACHE / f"{tag(name)}.csv").exists()  # noqa: E731
         fields = {"oracle (true H)": true_psfs}
         fit_times = {}
         for name, est in pf.ESTIMATORS.items():
+            if is_done(name):
+                continue
             t0 = time.time()
             pred = est(beads, o)
             fields[name] = psfs_in_chunks(pred, Ypix)
@@ -139,23 +148,36 @@ def main(argv=None):
         def operators():
             for name in list(fields):                      # one operator in memory at a time
                 psfs = fields.pop(name)
+                if is_done(name):
+                    continue
                 yield name, sparse_ops(J.forward_matrix(psfs, shape), shape)
             for r in a.ranks:
-                op = J.ProductConvolution(true_psfs, shape, rank=r)
                 name = f"true field, rank-{r} product-convolution"
+                if is_done(name):
+                    continue
+                op = J.ProductConvolution(true_psfs, shape, rank=r)
                 errs[name] = float(np.sqrt(op.tail / (op.sigma**2).sum()))
                 yield name, (op.matvec, op.rmatvec)
 
         for name, (fwd, adj) in operators():
             t0 = time.time()
+            n_before = len(rows)
             for (photons, oname), b in data.items():
                 obj = objs[oname]
                 for it, x in rl_checkpoints(fwd, adj, b).items():
                     rows.append(dict(field=field, object=oname, photons=photons, iters=it,
                                      method=name, **score(obj, x, photons), psf_rel_l2=errs[name]))
                     if oname == "membrane" and photons == max(a.photons) and it == 80:
-                        panels[(field, name)] = x / photons
+                        np.save(CACHE / f"{tag(name)}.npy", x / photons)
+            pd.DataFrame(rows[n_before:]).to_csv(CACHE / f"{tag(name)}.csv", index=False)
             print(f"  [{field}] {name}: {time.time() - t0:.0f} s", flush=True)
+
+        # gather every finished unit for this field (this run's and earlier runs')
+        rows = [r for r in rows if not (r["field"] == field and r["method"] != "blurred (no deconvolution)")]
+        for f in sorted(CACHE.glob(f"{tag('')}*.csv")):
+            rows += pd.read_csv(f).to_dict("records")
+        for f in CACHE.glob(f"{tag('')}*.npy"):
+            panels[(field, f.stem[len(tag('')):].replace("_", " "))] = np.load(f)
 
     df = pd.DataFrame(rows)
     df.to_csv(OUT / "e2.csv", index=False)
@@ -169,7 +191,8 @@ def summary(df, a):
              "Values: PSNR (dB) vs object at **fixed 40 iterations** / **best over "
              f"{list(CHECKPOINTS)} iterations** (oracle stopping). `psf_err` = relative L2 error of "
              "the PSF field used (rank-r rows: sqrt of discarded SVD energy fraction).\n"]
-    order = list(dict.fromkeys(df.method))
+    canon = ["blurred (no deconvolution)", "oracle (true H)", *pf.ESTIMATORS]
+    order = canon + sorted(m for m in set(df.method) if m not in canon)
     for (field, obj), d in df.groupby(["field", "object"], sort=False):
         fixed = d[(d.iters == 40) | (d.iters == 0)].pivot_table(index="method", columns="photons", values="psnr")
         best = d.pivot_table(index="method", columns="photons", values="psnr", aggfunc="max")
