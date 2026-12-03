@@ -74,6 +74,16 @@ Each bead PSF is measured with Poisson noise at a fixed photon budget (100 beads
 - **Refit the bead rows when beads are dim** (`--denoise-beads`): at 10² photons it takes `gp` from −0.025 to −0.007 ΔSSIM.
 - *The GP needed a fix to get there*: with noisy beads the old GP collapsed to the mean patch. It now uses global target scaling and a length-scale floor of one voxel; the exact-bead sweep above was re-run with it.
 
+### Bead placement and image size
+
+Five bead layouts (random, grid, clustered, centre-only, edge-only) and three image sizes (64, 128, 256 px), all on simulated data. Full tables and caveats: [docs/method.md](docs/method.md#bead-placement).
+
+![Bead placement](docs/figures/layout.png)
+
+- **Spread the beads.** A grid gives every imputer its lowest PSF error. Adding beads inside the same clusters barely helps: 200 clustered beads are 3× worse than 50 random ones for `rbf`.
+- **Extrapolation splits the best two.** With beads only in the centre, `gp` fails (it reverts to the centre PSF in the corners) and `rbf` copes. With beads only at the rim, `gp` is best.
+- **PSF error depends mainly on the bead count, not the image size**, and the ranking holds up to 256 px. `knn` becomes too slow (about 80 s per fit at 128 px); `rbf` stays under 0.5 s and `gp` under 15 s at 256 px.
+
 ## Docs
 
 | Doc | Contents |
@@ -88,9 +98,10 @@ Each bead PSF is measured with Poisson noise at a fixed photon budget (100 beads
 |---|---|---|
 | `simulate_demo.py` | Main demo: simulate → impute → deconvolve → score | ✅ tested |
 | `sweep.py` | Imputer × bead-count × seed sweep → CSVs + figure | ✅ tested |
+| `sweep_layout.py` | Bead-placement and image-size sweeps → CSVs + figures | ✅ tested |
 | `sweep_noise.py` | Imputer × bead photon count × seed sweep (noisy beads) → CSVs + figure | ✅ tested |
 | `richardson_lucy.py` | Matrix RL solver (RestoreTools port) | ✅ tested |
-| `docs/figures/` | Committed sweep outputs (`sweep*`, `noise*`: figure, tables, summary and raw CSVs) | — |
+| `docs/figures/` | Committed sweep outputs (`sweep*`, `noise*`, `layout*`, `size*`: figure, tables, summary and raw CSVs) | — |
 | `tests/test_core.py` | Forward model and `Hᵀ` convention, RL scale, imputation validity, smoke runs | ✅ |
 | `simulate_demo_variable_psf.py`, `_simulate_demo_variable_psf.py` | Earlier variable-PSF explorations, NN regressors | ⚠️ need Keras 2.x (`keras.wrappers.scikit_learn`) |
 | `nn_model.py` | Keras PSF models | ⚠️ needs Keras 2.x |
