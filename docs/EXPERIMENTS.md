@@ -232,6 +232,7 @@ Results: relative residual on 200 held-out real beads, mean ± std over 3 random
   - *Physics and hybrid were not run at 447 beads*, for cost.
 - **Converged physics fits plateau at 0.082–0.085 regardless of bead count** (16 to 128). That flat level is the model's bias plus the noisy-target floor, the same signature as E5-sim (below).
 - **Physics fit failures:** 4 of 15 fits landed in a bad local minimum (error 0.127–0.268): 2 of 3 at 8 beads and 2 of 12 from 16 up. The fits use a single start and no restarts; the hybrid's GP residual partly repairs them (0.094 and 0.091).
+  - **Multi-start (PR #10, pending real-data rerun):** `fit_with_blur` now tries 4 theta starts (theta = 0 plus three N(0, 0.3²) draws) at each blur value and keeps the lowest training cost. On E5-sim the full rerun is identical to the single-start results in every unit (15/15 physics fits), so the theta = 0 start already reaches the best training cost there and multi-start costs about 1.5× runtime for no change. Whether it removes the real-data failures above is untested, because `zenodo.org` is unreachable from the current cloud environment.
 - **At 8 beads nothing works well.** IDW and the mean PSF are best (≈0.15). The 37-parameter field plus per-bead nuisance parameters is under-determined.
 - **Baselines are not monotone in bead count** (e.g. PSFEx 0.094 at 16, 0.111 at 32). This is consistent with residual contaminated beads in random training draws; the cause was *not* verified.
 - *Caveats:*
