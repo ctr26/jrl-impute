@@ -238,8 +238,68 @@ def measure_beads(patches, photons, rng):
     return counts / total
 
 
+BEAD_LAYOUTS = ("random", "grid", "clustered", "centre", "edge")
+
+
+def place_beads(shape, beads, layout, rng):
+    """Voxel indices of `beads` distinct bead positions under a placement `layout`.
+
+    random     uniform without replacement (the original behaviour, same RNG draw)
+    grid       a near-square regular lattice over the field, jittered by at most
+               a quarter cell so no two beads share a voxel
+    clustered  5 Gaussian clusters (sd 0.08 field widths) at random centres,
+               as when beads aggregate on a slide
+    centre     uniform inside the inner disk r <= 0.5 (field from -1 to 1), so the
+               blurred corners must be extrapolated
+    edge       uniform in the outer band r >= 0.8, so the sharp centre must be
+               inferred from the rim
+    """
+    N_v = int(np.prod(shape))
+    if layout == "random":
+        return rng.choice(N_v, size=beads, replace=False)
+    yy, xx = np.meshgrid(np.linspace(-1, 1, shape[0]), np.linspace(-1, 1, shape[1]),
+                         indexing="ij")
+    r = np.sqrt(xx**2 + yy**2).ravel()
+    if layout in ("centre", "edge"):
+        pool = np.flatnonzero(r <= 0.5) if layout == "centre" else np.flatnonzero(r >= 0.8)
+        if beads > pool.size:
+            raise ValueError(f"{layout} layout holds at most {pool.size} beads")
+        return rng.choice(pool, size=beads, replace=False)
+    if layout == "grid":
+        n_r = max(1, int(round(np.sqrt(beads * shape[0] / shape[1]))))
+        n_c = int(np.ceil(beads / n_r))
+        cy, cx = np.meshgrid((np.arange(n_r) + 0.5) / n_r, (np.arange(n_c) + 0.5) / n_c,
+                             indexing="ij")
+        pts = np.stack([cy.ravel(), cx.ravel()], axis=1)
+        pts = pts[rng.permutation(len(pts))[:beads]]  # drop surplus lattice points at random
+        pts += rng.uniform(-0.25, 0.25, pts.shape) / np.array([n_r, n_c])
+        idx = _snap_unique(pts, shape, rng)
+        return idx
+    if layout == "clustered":
+        centres = rng.uniform(0.1, 0.9, (5, 2))
+        pts = centres[rng.integers(0, 5, beads)] + rng.normal(0, 0.08, (beads, 2))
+        return _snap_unique(np.clip(pts, 0, 1 - 1e-9), shape, rng)
+    raise ValueError(f"unknown bead layout {layout!r}; choose from {BEAD_LAYOUTS}")
+
+
+def _snap_unique(pts, shape, rng):
+    """Map points in [0, 1)^2 to voxel indices; move collisions to the nearest free voxel."""
+    rc = np.minimum((pts * np.array(shape)).astype(int), np.array(shape) - 1)
+    taken, out = set(), []
+    allrc = np.stack(np.unravel_index(np.arange(int(np.prod(shape))), shape), axis=1)
+    for p in rc:
+        i = int(np.ravel_multi_index(tuple(p), shape))
+        if i in taken:
+            d = np.abs(allrc - p).sum(axis=1).astype(float)
+            d[list(taken)] = np.inf
+            i = int(np.argmin(d))
+        taken.add(i)
+        out.append(i)
+    return np.array(out)
+
+
 def nuke_and_impute(patches, shape, beads, method, rng, bead_photons=None,
-                    denoise_beads=False):
+                    denoise_beads=False, bead_layout="random"):
     """Keep `beads` random rows of the PSF table, NaN the rest, impute them.
 
     Voxel (row, col) coordinates are appended as always-observed features so
@@ -249,11 +309,12 @@ def nuke_and_impute(patches, shape, beads, method, rng, bead_photons=None,
     that many photons per bead (see measure_beads) rather than exact PSFs.
     denoise_beads: position-aware imputers (CoordRegressor) also replace the
     bead rows with their prediction; mean / knn / iterative keep them as measured.
+    bead_layout: where the beads sit (see place_beads); "random" is unchanged.
     """
     N_v = patches.shape[0]
     if not 1 <= beads < N_v:
         raise ValueError(f"beads must be in [1, {N_v - 1}], got {beads}")
-    beads_idx = rng.choice(N_v, size=beads, replace=False)
+    beads_idx = place_beads(shape, beads, bead_layout, rng)
     rows_to_nuke = np.setdiff1d(np.arange(N_v), beads_idx)
     coords = np.stack(np.unravel_index(np.arange(N_v), shape), axis=1).astype(float)
     coords /= max(shape)

@@ -282,3 +282,46 @@ def test_denoise_switch_per_imputer_and_paired_bead_locations():
     nuked = [run("mean", p, False)[2] for p in (None, 1e2, 1e4)]
     for n in nuked[1:]:
         np.testing.assert_array_equal(n, nuked[0])
+
+
+@pytest.mark.parametrize("layout", sd.BEAD_LAYOUTS)
+def test_place_beads_distinct_and_in_region(layout):
+    shape = (32, 32)
+    idx = sd.place_beads(shape, 60, layout, np.random.default_rng(0))
+    assert len(idx) == 60 and len(np.unique(idx)) == 60
+    assert idx.min() >= 0 and idx.max() < 32 * 32
+    yy, xx = np.meshgrid(np.linspace(-1, 1, 32), np.linspace(-1, 1, 32), indexing="ij")
+    r = np.sqrt(xx**2 + yy**2).ravel()[idx]
+    if layout == "centre":
+        assert r.max() <= 0.5
+    if layout == "edge":
+        assert r.min() >= 0.8
+
+
+def test_random_layout_matches_original_draw():
+    rng_a, rng_b = np.random.default_rng(3), np.random.default_rng(3)
+    np.testing.assert_array_equal(sd.place_beads((16, 16), 20, "random", rng_a),
+                                  rng_b.choice(256, size=20, replace=False))
+
+
+def test_grid_layout_covers_field():
+    idx = sd.place_beads((64, 64), 64, "grid", np.random.default_rng(0))
+    rows, cols = np.unravel_index(idx, (64, 64))
+    # 8x8 lattice: every 8-pixel band holds exactly 8 beads
+    assert np.all(np.bincount(rows // 8, minlength=8) == 8)
+    assert np.all(np.bincount(cols // 8, minlength=8) == 8)
+
+
+def test_region_layout_rejects_too_many_beads():
+    with pytest.raises(ValueError):
+        sd.place_beads((8, 8), 60, "centre", np.random.default_rng(0))
+
+
+def test_sweep_layout_smoke(tmp_path):
+    import sweep_layout
+    s = sweep_layout.main(["layout", "--seeds", "1", "--beads", "20", "--layouts", "grid",
+                           "edge", "--imputers", "mean", "rbf", "--outdir", str(tmp_path)])
+    assert set(s.layout) == {"grid", "edge"} and (tmp_path / "layout.png").exists()
+    s = sweep_layout.main(["size", "--seeds", "1", "--beads", "20", "--sizes", "64",
+                           "--imputers", "rbf", "--outdir", str(tmp_path)])
+    assert len(s) == 1 and (tmp_path / "size_tables.md").exists()

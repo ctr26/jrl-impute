@@ -320,13 +320,74 @@ Tables: [`figures/noise_tables.md`](figures/noise_tables.md), generated from the
   - `rbf` runs with `smoothing=0`. A tuned smoothing (e.g. by leave-one-out) was not tried and could close much of its gap.
   - `pca_rbf` keeps 5 PCs at every noise level; fewer PCs would smooth more.
 
+### Bead placement
+
+Command: `python sweep_layout.py layout --outdir docs/figures`, about 15 min.
+
+- **Layouts** (`place_beads` in `simulate_demo.py`; field runs from −1 to 1, PSF width grows with radius `r`):
+  - `random`: uniform, the draw used by every earlier sweep.
+  - `grid`: near-square lattice, jittered by at most a quarter cell.
+  - `clustered`: 5 Gaussian clusters (sd 0.08 field widths) at random centres.
+  - `centre`: uniform inside `r ≤ 0.5`, so the widest PSFs (corners) must be extrapolated.
+  - `edge`: uniform in `r ≥ 0.8`, so the sharp centre must be inferred from the rim.
+- **Scene and beads**: 64×64, exact beads, 50 / 100 / 200 beads, 5 seeds. Bead positions come from `rng([seed, beads, layout index])` and are shared by every imputer.
+
+![Bead placement](figures/layout.png)
+
+*100 beads. `mean` ≈ `iterative` and `rbf` ≈ `pca_rbf` overlap, as in the sweep above.*
+
+Tables for all three bead counts: [`figures/layout_tables.md`](figures/layout_tables.md). PSF RMSE at **100 beads** (geometric mean over 5 seeds):
+
+| imputer | random | grid | clustered | centre | edge |
+|---|---|---|---|---|---|
+| mean ≈ iterative | 0.0104 | 0.0104 | 0.0112 | 0.0201 | 0.0128 |
+| knn | 0.0028 | 0.0017 | 0.0080 | 0.0139 | 0.0111 |
+| poly | 0.0059 | 0.0056 | 0.0081 | 0.0169 | 0.0092 |
+| rbf ≈ pca_rbf | 0.0009 | **0.0007** | **0.0032** | **0.0045** | 0.0078 |
+| gp | 0.0011 | **0.0007** | 0.0037 | 0.0185 | **0.0040** |
+
+**Reading.**
+
+- **A grid is the best layout for every imputer.** At 100 beads it cuts `rbf` PSF RMSE by 22 % and `knn` by 41 % against random placement. `knn` gains most because a grid bounds the distance to the nearest bead.
+- **Coverage matters more than bead count.** Clustered beads need about 4× as many: `rbf` with 200 clustered beads (RMSE 0.0016) only matches 50 random ones (0.0016), and 100 clustered beads are twice as bad as 50 random ones.
+- **Extrapolation splits the two best imputers.**
+  - `centre` (corners extrapolated): `rbf` stays usable (ΔSSIM −0.010), but `gp` fails (−0.050, PSF RMSE close to `mean`). Away from the data a stationary GP reverts to its mean, here the mean of centre beads, so it predicts sharp PSFs where the true ones are widest. The thin-plate spline extrapolates the radial trend instead.
+  - `edge` (centre inferred from the rim): `gp` is best (RMSE 0.0040 vs 0.0078 for `rbf`) and still beats the true-`H` oracle in 5/5 runs at every bead count.
+- **No bead count fixes a coverage gap.** Going from 50 to 200 beads barely moves `centre` or `edge` for any imputer (e.g. `rbf` on `edge`: 0.0083 → 0.0076).
+- **`gp` is unstable on clustered beads**: per-seed RMSE ranges 0.0025–0.0102 at 200 beads, and its mean gets *worse* from 100 to 200 beads (0.0037 → 0.0068). *Likely a poor local optimum of the length scale with tightly clustered inputs; not investigated.*
+- **Practical reading** *(simulated, radially varying Gaussian PSFs)*: spread beads to cover the whole field, ideally on a grid, and make sure the edges are sampled. If the corners cannot be sampled, prefer `rbf` over `gp`.
+
+### Image size
+
+Command: `python sweep_layout.py size --outdir docs/figures`, about 18 min.
+
+- **Sizes**: 64, 128, 256 px (astronaut downscaled 8×, 4×, 2×). The PSF field is defined in field coordinates and the PSF stays 7×7 pixels, so a larger image samples the same smooth field more finely.
+- **Beads**: 100 and 400 random, exact; 3 seeds.
+- **`knn` skipped at 256 px**: one fit took over 10 minutes (`--with-knn-256` runs it).
+- *Timings are rough*: both sweeps ran at once on a 4-core container.
+
+![Image size](figures/size.png)
+
+Tables: [`figures/size_tables.md`](figures/size_tables.md).
+
+**Reading.**
+
+- **PSF accuracy depends on the bead count, not the pixel count.** At 100 beads `rbf` RMSE is 0.0007 / 0.0006 / 0.0008 at 64 / 128 / 256 px; at 400 beads 0.0002 / 0.0003 / 0.0003. This is expected here, since the field is equally smooth in field coordinates at every size.
+- **The ranking holds at every size.** `gp` stays above the true-`H` oracle (ΔSSIM +0.0005 at 256 px, 100 beads; 3/3 runs at 400 beads), with `rbf` just below it (−0.0006).
+- **Cost decides at scale.**
+  - `knn` goes from 4 s to about 80 s between 64 and 128 px and is impractical beyond.
+  - `rbf`, `pca_rbf` and `poly` stay under 2 s at 256 px.
+  - `gp` fit time depends on the beads, not the image, so it does not grow with size (45 s at 64 px vs 12 s at 256 px with 400 beads; *the drop is probably optimiser variation, not checked*).
+  - RL with 30 iterations takes about 0.2 s at 256 px.
+- **Poor imputers get worse with size** in SSIM (`mean` −0.020 → −0.025, `poly` −0.015 → −0.023 at 100 beads), though their PSF error is flat. *Untested explanation: at 256 px the true PSF is relatively narrower against image structure, so a wrong PSF costs more SSIM.*
+
 ## Open directions
 
 All of these use simulated data only.
 
 - **Noisy bead PSFs, next steps** (first pass done above): tuned RBF smoothing and number of PCs; background and read noise; noise × bead count.
 - **Harder PSF fields**: anisotropic or astigmatic, off-centre aberration, non-Gaussian (Airy) patches.
-- **Bead placement**: compare a grid, random placement and placement weighted towards the field edge.
-- **Larger fields**: 128² and up. `H` now builds in milliseconds, so RL is the remaining cost.
+- **Bead placement, next steps** (first pass done above): why `gp` is unstable on clustered beads; a non-stationary or mean-function GP for extrapolation to unsampled corners; optimal placement for a fixed bead budget.
+- **Larger fields, next steps** (first pass done above): fields with more structure than one radial trend, where more pixels per bead could matter; 512² and 3D.
 - **Signal-dependent noise**: simulate Poisson noise on the signal (`rng.poisson(photons · y) / photons`), or pass the offset to RL as `beta`.
 - **3D**: z-stacks with a 3D PSF table.
