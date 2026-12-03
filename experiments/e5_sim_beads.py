@@ -137,9 +137,14 @@ def main():
     class Grid:
         k = K
 
-    rows = []
+    cache = ROOT / "data" / "cache" / f"e5_sim_rows{'_quick' if args.quick else ''}_s{args.seed}.csv"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    rows = pd.read_csv(cache).to_dict("records") if cache.exists() else []   # resume
+    done = {(r["train_beads"], r["rep"]) for r in rows}
     for n in ns:
         for rep in range(reps if n < N_POOL else 1):
+            if (n, rep) in done:
+                continue
             tr = np.random.default_rng(rep).choice(pool, n, replace=False)
             b = Beads(tr)
             preds = {}
@@ -169,6 +174,7 @@ def main():
                                  rel_err_truth=float(np.mean(e_t)), seconds=secs))
             print(f"n={n} rep={rep}: " + ", ".join(f"{r['method'][:18]}={r['rel_err']:.4f}"
                                                    for r in rows[-len(preds):]), flush=True)
+            pd.DataFrame(rows).to_csv(cache, index=False)
 
     # shot-noise floor of the noisy-target metric: ||noise|| / ||signal||, exact here
     floor = float(np.mean([np.linalg.norm(W[j, 1] - C[j]) / np.linalg.norm(C[j] - BG)
