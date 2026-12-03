@@ -53,7 +53,8 @@ def psf_guass(w=psf_w, h=psf_h, sigma=3):
         return np.exp(-np.power(x - mu, 2.) / (2 * np.power(sig, 2.)))
 
     xx, yy = np.meshgrid(np.linspace(-1, 1, w), np.linspace(-1, 1, h))
-    return gaussian(xx, 0, sigma) * gaussian(yy, 0, sigma)
+    psf = gaussian(xx, 0, sigma) * gaussian(yy, 0, sigma)
+    return psf / psf.sum()
 
 
 static_psf = psf_guass(w=psf_w, h=psf_h, sigma=1 / 5)
