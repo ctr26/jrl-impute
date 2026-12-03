@@ -80,9 +80,9 @@ Five bead layouts (random, grid, clustered, centre-only, edge-only) and three im
 
 ![Bead placement](docs/figures/layout.png)
 
-- **Spread the beads.** A grid gives every imputer its lowest PSF error. Clustered beads and coverage gaps cost more than halving the bead count, and adding beads does not fix a gap.
+- **Spread the beads.** A grid gives every imputer its lowest PSF error. Adding beads inside the same clusters barely helps: 200 clustered beads are 3× worse than 50 random ones for `rbf`.
 - **Extrapolation splits the best two.** With beads only in the centre, `gp` fails (it reverts to the centre PSF in the corners) and `rbf` copes. With beads only at the rim, `gp` is best.
-- **Image size does not change accuracy**: PSF error depends on the bead count, and the ranking holds up to 256 px. `knn` becomes too slow (about 80 s per fit at 128 px). `rbf` and `gp` stay practical.
+- **PSF error depends mainly on the bead count, not the image size**, and the ranking holds up to 256 px. `knn` becomes too slow (about 80 s per fit at 128 px); `rbf` stays under 0.5 s and `gp` under 15 s at 256 px.
 
 ## Docs
 

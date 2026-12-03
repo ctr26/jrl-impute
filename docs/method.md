@@ -322,64 +322,65 @@ Tables: [`figures/noise_tables.md`](figures/noise_tables.md), generated from the
 
 ### Bead placement
 
-Command: `python sweep_layout.py layout --outdir docs/figures`, about 15 min.
+Command: `python sweep_layout.py layout --outdir docs/figures`, about 12 min.
 
 - **Layouts** (`place_beads` in `simulate_demo.py`; field runs from −1 to 1, PSF width grows with radius `r`):
-  - `random`: uniform, the draw used by every earlier sweep.
-  - `grid`: near-square lattice, jittered by at most a quarter cell.
+  - `random`: uniform, the same method as every earlier sweep (not the same positions: the seed differs).
+  - `grid`: near-square lattice, jittered by at most a quarter cell. When the bead count is not `n_r × n_c` (50 and 200 here), the surplus lattice points are left empty at random, so coverage is slightly uneven.
   - `clustered`: 5 Gaussian clusters (sd 0.08 field widths) at random centres.
   - `centre`: uniform inside `r ≤ 0.5`, so the widest PSFs (corners) must be extrapolated.
   - `edge`: uniform in `r ≥ 0.8`, so the sharp centre must be inferred from the rim.
-- **Scene and beads**: 64×64, exact beads, 50 / 100 / 200 beads, 5 seeds. Bead positions come from `rng([seed, beads, layout index])` and are shared by every imputer.
+- **Scene and beads**: 64×64, exact beads, 50 / 100 / 200 beads, 5 seeds.
+- **Pairing** (`sweep_layout.bead_sets`): every imputer sees the same beads. For every layout except `grid`, the bead sets are **nested** across counts: one draw per (seed, layout) at 200 beads, sliced to 50 and 100, so clusters keep their centres and only the count changes. The grid is rebuilt for each count.
 
 ![Bead placement](figures/layout.png)
 
-*100 beads. `mean` ≈ `iterative` and `rbf` ≈ `pca_rbf` overlap, as in the sweep above.*
+*100 beads. Imputers sit side by side at each layout; `mean` ≈ `iterative` and `rbf` ≈ `pca_rbf` give the same values, as in the sweep above.*
 
 Tables for all three bead counts: [`figures/layout_tables.md`](figures/layout_tables.md). PSF RMSE at **100 beads** (geometric mean over 5 seeds):
 
 | imputer | random | grid | clustered | centre | edge |
 |---|---|---|---|---|---|
-| mean ≈ iterative | 0.0104 | 0.0104 | 0.0112 | 0.0201 | 0.0128 |
-| knn | 0.0028 | 0.0017 | 0.0080 | 0.0139 | 0.0111 |
-| poly | 0.0059 | 0.0056 | 0.0081 | 0.0169 | 0.0092 |
-| rbf ≈ pca_rbf | 0.0009 | **0.0007** | **0.0032** | **0.0045** | 0.0078 |
-| gp | 0.0011 | **0.0007** | 0.0037 | 0.0185 | **0.0040** |
+| mean ≈ iterative | 0.0104 | 0.0104 | 0.0120 | 0.0206 | 0.0128 |
+| knn | 0.0027 | 0.0017 | 0.0096 | 0.0140 | 0.0112 |
+| poly | 0.0058 | 0.0056 | 0.0117 | 0.0169 | 0.0092 |
+| rbf ≈ pca_rbf | 0.0010 | **0.0007** | **0.0054** | **0.0045** | 0.0079 |
+| gp | 0.0010 | 0.0008 | 0.0065 | 0.0189 | **0.0040** |
 
 **Reading.**
 
-- **A grid is the best layout for every imputer.** At 100 beads it cuts `rbf` PSF RMSE by 22 % and `knn` by 41 % against random placement. `knn` gains most because a grid bounds the distance to the nearest bead.
-- **Coverage matters more than bead count.** Clustered beads need about 4× as many: `rbf` with 200 clustered beads (RMSE 0.0016) only matches 50 random ones (0.0016), and 100 clustered beads are twice as bad as 50 random ones.
+- **A grid gives every imputer its lowest PSF RMSE** (negligibly for `mean` ≈ `iterative`, which ignore position). Against random placement at 100 beads it cuts `rbf` by 26 % and `knn` by 37 %; at 200 beads it halves `rbf` (0.00026 vs 0.00052). *On ΔSSIM the grid is not uniformly better*: `mean` and `iterative` do slightly worse on a grid at every count.
+- **Coverage matters more than bead count.** With nested sets, adding beads inside the same 5 clusters barely helps: from 50 to 200 beads `rbf` goes 0.0051 → 0.0048, `gp` 0.0070 → 0.0069, `knn` 0.0095 → 0.0091. 200 clustered beads are 3× worse than 50 random ones for `rbf` (0.0048 vs 0.0016), and worse still for `knn` and `gp`.
+- **Where the clusters fall decides the clustered result.** Per-seed `rbf` RMSE at 100 beads ranges 0.0021–0.0148, against 0.0005–0.0015 for random beads.
 - **Extrapolation splits the two best imputers.**
-  - `centre` (corners extrapolated): `rbf` stays usable (ΔSSIM −0.010), but `gp` fails (−0.050, PSF RMSE close to `mean`). Away from the data a stationary GP reverts to its mean, here the mean of centre beads, so it predicts sharp PSFs where the true ones are widest. The thin-plate spline extrapolates the radial trend instead.
-  - `edge` (centre inferred from the rim): `gp` is best (RMSE 0.0040 vs 0.0078 for `rbf`) and still beats the true-`H` oracle in 5/5 runs at every bead count.
-- **No bead count fixes a coverage gap.** Going from 50 to 200 beads barely moves `centre` or `edge` for any imputer (e.g. `rbf` on `edge`: 0.0083 → 0.0076).
-- **`gp` is unstable on clustered beads**: per-seed RMSE ranges 0.0025–0.0102 at 200 beads, and its mean gets *worse* from 100 to 200 beads (0.0037 → 0.0068). *Likely a poor local optimum of the length scale with tightly clustered inputs; not investigated.*
+  - `centre` (corners extrapolated): `rbf` stays usable (ΔSSIM −0.010 at 100 beads), but `gp` fails (−0.051, PSF RMSE close to `mean`). Away from the data a stationary GP reverts to its mean, here the mean of the centre beads. A check over 3 seeds: mean predicted PSF width in the corners is 0.94 px for `gp`, 0.94 px for the bead mean, 1.41 px for `rbf` and 1.59 px for the truth; the fitted length scale is about 0.07 field widths. The thin-plate spline extrapolates the radial trend instead.
+  - `edge` (centre inferred from the rim): `gp` is best (RMSE 0.0040 vs 0.0079 for `rbf`) and beats the true-`H` oracle in 4/5 runs at 50 beads and 5/5 at 100 and 200.
+- **No bead count fixes a coverage gap.** From 50 to 200 beads `centre` and `edge` barely move for any imputer (e.g. `rbf` on `edge`: 0.0083 → 0.0077).
 - **Practical reading** *(simulated, radially varying Gaussian PSFs)*: spread beads to cover the whole field, ideally on a grid, and make sure the edges are sampled. If the corners cannot be sampled, prefer `rbf` over `gp`.
 
 ### Image size
 
-Command: `python sweep_layout.py size --outdir docs/figures`, about 18 min.
+Command: `python sweep_layout.py size --outdir docs/figures`, about 12 min, run alone after the layout sweep so timings are not shared with another job.
 
 - **Sizes**: 64, 128, 256 px (astronaut downscaled 8×, 4×, 2×). The PSF field is defined in field coordinates and the PSF stays 7×7 pixels, so a larger image samples the same smooth field more finely.
-- **Beads**: 100 and 400 random, exact; 3 seeds.
-- **`knn` skipped at 256 px**: one fit took over 10 minutes (`--with-knn-256` runs it).
-- *Timings are rough*: both sweeps ran at once on a 4-core container.
+- **Beads**: 100 and 400 random, exact, nested; 3 seeds.
+- **`knn` skipped at 256 px**: one fit took over 10 minutes in a single, unlogged trial (`--with-knn-256` runs it).
 
 ![Image size](figures/size.png)
 
-Tables: [`figures/size_tables.md`](figures/size_tables.md).
+Tables, including imputation and RL times: [`figures/size_tables.md`](figures/size_tables.md).
 
 **Reading.**
 
-- **PSF accuracy depends on the bead count, not the pixel count.** At 100 beads `rbf` RMSE is 0.0007 / 0.0006 / 0.0008 at 64 / 128 / 256 px; at 400 beads 0.0002 / 0.0003 / 0.0003. This is expected here, since the field is equally smooth in field coordinates at every size.
-- **The ranking holds at every size.** `gp` stays above the true-`H` oracle (ΔSSIM +0.0005 at 256 px, 100 beads; 3/3 runs at 400 beads), with `rbf` just below it (−0.0006).
-- **Cost decides at scale.**
-  - `knn` goes from 4 s to about 80 s between 64 and 128 px and is impractical beyond.
-  - `rbf`, `pca_rbf` and `poly` stay under 2 s at 256 px.
-  - `gp` fit time depends on the beads, not the image, so it does not grow with size (45 s at 64 px vs 12 s at 256 px with 400 beads; *the drop is probably optimiser variation, not checked*).
-  - RL with 30 iterations takes about 0.2 s at 256 px.
-- **Poor imputers get worse with size** in SSIM (`mean` −0.020 → −0.025, `poly` −0.015 → −0.023 at 100 beads), though their PSF error is flat. *Untested explanation: at 256 px the true PSF is relatively narrower against image structure, so a wrong PSF costs more SSIM.*
+- **PSF accuracy is set mainly by the bead count.** Across 64–256 px every imputer's RMSE stays within a factor of 1.3 (1.8 for `rbf` at 400 beads), while going from 100 to 400 beads cuts `rbf` RMSE 3–7×. *Not a clean invariance*: `rbf` at 100 beads drifts up (0.0008 / 0.0009 / 0.0010) and at 400 beads moves non-monotonically (0.00018 / 0.00027 / 0.00015). With 3 seeds this is within run-to-run noise.
+- **The ranking holds at every size.** `gp` and `rbf` stay within 0.002 SSIM of the true-`H` oracle. `gp` is above it in 3/3 runs at 400 beads at every size; at 100 beads its edge shrinks from +0.0016 to −0.0001 (2/3) at 256 px.
+- **Cost decides at scale** (mean wall time, 400 beads, 64 → 256 px):
+  - `knn`: 5 s → 80 s at 128 px, impractical beyond.
+  - `iterative`: 0.25 s → 5.8 s.
+  - `gp`: 10.6 s → 13.8 s. Its fit depends on the beads, so it grows only through prediction at more voxels.
+  - `rbf`, `pca_rbf`, `poly`, `mean`: under 0.5 s at 256 px.
+  - RL with 30 iterations: about 0.02 s at 64 px and 0.2–0.3 s at 256 px, whatever the imputer.
+- **Size has no consistent effect on SSIM for the poor imputers.** `mean` moves without a trend (100 beads: −0.018 / −0.016 / −0.020; 400 beads: −0.031 / −0.026 / −0.029). `poly` does get slightly worse with size at both counts (400 beads: −0.017 → −0.024). *Not investigated.*
 
 ## Open directions
 

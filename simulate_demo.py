@@ -246,13 +246,19 @@ def place_beads(shape, beads, layout, rng):
 
     random     uniform without replacement (the original behaviour, same RNG draw)
     grid       a near-square regular lattice over the field, jittered by at most
-               a quarter cell so no two beads share a voxel
+               a quarter cell so no two beads share a voxel. When `beads` is not
+               n_r x n_c the surplus lattice points are left empty at random
+               (vacancies), so coverage is a little uneven
     clustered  5 Gaussian clusters (sd 0.08 field widths) at random centres,
                as when beads aggregate on a slide
     centre     uniform inside the inner disk r <= 0.5 (field from -1 to 1), so the
                blurred corners must be extrapolated
     edge       uniform in the outer band r >= 0.8, so the sharp centre must be
                inferred from the rim
+
+    For every layout except grid, the first k beads of a draw are themselves a
+    valid k-bead draw of that layout, so callers can nest bead sets by slicing.
+    Clustered points are clipped to the field, which piles a few onto the border.
     """
     N_v = int(np.prod(shape))
     if layout == "random":
@@ -264,7 +270,7 @@ def place_beads(shape, beads, layout, rng):
         pool = np.flatnonzero(r <= 0.5) if layout == "centre" else np.flatnonzero(r >= 0.8)
         if beads > pool.size:
             raise ValueError(f"{layout} layout holds at most {pool.size} beads")
-        return rng.choice(pool, size=beads, replace=False)
+        return rng.permutation(pool)[:beads]
     if layout == "grid":
         n_r = max(1, int(round(np.sqrt(beads * shape[0] / shape[1]))))
         n_c = int(np.ceil(beads / n_r))
@@ -283,7 +289,8 @@ def place_beads(shape, beads, layout, rng):
 
 
 def _snap_unique(pts, shape, rng):
-    """Map points in [0, 1)^2 to voxel indices; move collisions to the nearest free voxel."""
+    """Map points in [0, 1)^2 to voxel indices; move collisions to the nearest free
+    voxel (Manhattan distance), breaking ties at random so moves have no direction."""
     rc = np.minimum((pts * np.array(shape)).astype(int), np.array(shape) - 1)
     taken, out = set(), []
     allrc = np.stack(np.unravel_index(np.arange(int(np.prod(shape))), shape), axis=1)
@@ -292,14 +299,14 @@ def _snap_unique(pts, shape, rng):
         if i in taken:
             d = np.abs(allrc - p).sum(axis=1).astype(float)
             d[list(taken)] = np.inf
-            i = int(np.argmin(d))
+            i = int(rng.choice(np.flatnonzero(d == d.min())))
         taken.add(i)
         out.append(i)
     return np.array(out)
 
 
 def nuke_and_impute(patches, shape, beads, method, rng, bead_photons=None,
-                    denoise_beads=False, bead_layout="random"):
+                    denoise_beads=False, bead_layout="random", beads_idx=None):
     """Keep `beads` random rows of the PSF table, NaN the rest, impute them.
 
     Voxel (row, col) coordinates are appended as always-observed features so
@@ -310,11 +317,16 @@ def nuke_and_impute(patches, shape, beads, method, rng, bead_photons=None,
     denoise_beads: position-aware imputers (CoordRegressor) also replace the
     bead rows with their prediction; mean / knn / iterative keep them as measured.
     bead_layout: where the beads sit (see place_beads); "random" is unchanged.
+    beads_idx: explicit bead voxel indices (length `beads`); overrides bead_layout
+    and draws nothing from `rng` for placement.
     """
     N_v = patches.shape[0]
     if not 1 <= beads < N_v:
         raise ValueError(f"beads must be in [1, {N_v - 1}], got {beads}")
-    beads_idx = place_beads(shape, beads, bead_layout, rng)
+    if beads_idx is None:
+        beads_idx = place_beads(shape, beads, bead_layout, rng)
+    elif len(beads_idx) != beads or len(np.unique(beads_idx)) != beads:
+        raise ValueError("beads_idx must hold `beads` distinct voxel indices")
     rows_to_nuke = np.setdiff1d(np.arange(N_v), beads_idx)
     coords = np.stack(np.unravel_index(np.arange(N_v), shape), axis=1).astype(float)
     coords /= max(shape)

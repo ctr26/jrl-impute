@@ -5,13 +5,14 @@ Run:  python sweep_layout.py layout --outdir docs/figures   # 5 layouts x 3 bead
       python sweep_layout.py layout --seeds 2 --imputers mean rbf   # quick check
 
 layout  Every imputer at 64x64 with beads placed by each simulate_demo.BEAD_LAYOUTS
-        entry (random, grid, clustered, centre, edge). Bead positions are drawn per
-        (seed, layout, beads) and shared by every imputer, so comparisons within a
-        seed are paired.
+        entry (random, grid, clustered, centre, edge). Bead positions are shared by
+        every imputer, so comparisons within a seed are paired, and nested across
+        bead counts for every layout except grid (see bead_sets).
 size    Every imputer at 64, 128 and 256 px (scale 8, 4, 2) with random beads.
         The PSF field is defined in field coordinates, so a larger image samples
         the same smooth field more finely, with the PSF still 7x7 pixels.
-        `knn` is skipped at 256 px by default: one fit takes over 10 minutes.
+        `knn` is skipped at 256 px by default: one fit took over 10 minutes in a
+        single trial (not logged).
 
 Beads are exact (noiseless), as in sweep.py. Writes <outdir>/<mode>_raw.csv,
 <mode>_summary.csv, <mode>_tables.md and <mode>.png.
@@ -21,6 +22,8 @@ Metrics per run (as in sweep.py):
   ssim_true  SSIM vs truth of RL with the true H (oracle, one per seed and size)
   dssim      ssim - ssim_true, paired per seed (summary only)
   t_impute   wall time of the imputation, seconds
+  t_rl       wall time of RL with the imputed H, seconds
+Run the two modes one after the other: timings are wall times and assume an idle machine.
 """
 
 import argparse
@@ -40,17 +43,32 @@ from sweep import COLORS, GRID, INK, INK_2, MARKERS, ordered
 SIZE_SCALE = {64: 8.0, 128: 4.0, 256: 2.0}
 
 
-def _one(astro, shape, patches, noisy, beads, method, layout, bead_rng, max_iter):
+def _one(astro, shape, patches, noisy, beads_idx, method, max_iter):
     tic = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # GP / iterative convergence chatter
-        _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, beads, method, bead_rng,
-                                               bead_layout=layout)
+        _, P_fixed, nuked = sd.nuke_and_impute(patches, shape, len(beads_idx), method,
+                                               None, beads_idx=beads_idx)
     t_impute = time.time() - tic
     H_fixed = sd.build_measurement_matrix(shape, P_fixed)
+    tic = time.time()
+    x = sd.deconvolve(H_fixed, noisy, shape, max_iter)
+    t_rl = time.time() - tic
     return dict(psf_rmse=float(np.sqrt(np.mean((P_fixed[nuked] - patches[nuked]) ** 2))),
-                ssim=sd.score(astro, sd.deconvolve(H_fixed, noisy, shape, max_iter)),
-                t_impute=t_impute)
+                ssim=sd.score(astro, x), t_impute=t_impute, t_rl=t_rl)
+
+
+def bead_sets(shape, beads_list, layout, seed):
+    """Bead indices per count for one (seed, layout). Seeded by the layout's index in
+    BEAD_LAYOUTS, so a subset run reproduces the full run. Every layout except grid
+    is nested: one draw at the largest count, sliced, so only the count changes
+    (clusters keep their centres). A grid is rebuilt for each count."""
+    li = sd.BEAD_LAYOUTS.index(layout)
+    if layout == "grid":
+        return {b: sd.place_beads(shape, b, layout, np.random.default_rng([seed, li, b]))
+                for b in beads_list}
+    full = sd.place_beads(shape, max(beads_list), layout, np.random.default_rng([seed, li]))
+    return {b: full[:b] for b in beads_list}
 
 
 def sweep_layout(seeds, beads_list, layouts, imputers, max_iter=30):
@@ -59,13 +77,12 @@ def sweep_layout(seeds, beads_list, layouts, imputers, max_iter=30):
         rng = np.random.default_rng(seed)
         astro, shape, patches, H, noisy = sd.simulate_scene(8.0, None, True, rng)
         ssim_true = sd.score(astro, sd.deconvolve(H, noisy, shape, max_iter))
-        for li, layout in enumerate(layouts):
+        for layout in layouts:
+            sets = bead_sets(shape, beads_list, layout, seed)
             for beads in beads_list:
                 for method in imputers:
                     # Same bead positions for every imputer at (seed, layout, beads)
-                    bead_rng = np.random.default_rng([seed, beads, li])
-                    r = _one(astro, shape, patches, noisy, beads, method, layout,
-                             bead_rng, max_iter)
+                    r = _one(astro, shape, patches, noisy, sets[beads], method, max_iter)
                     rows.append(dict(seed=seed, layout=layout, beads=beads, imputer=method,
                                      ssim_true=ssim_true, **r))
                     print(f"seed={seed} {layout:>9} beads={beads:<4} {method:>9}  "
@@ -81,13 +98,12 @@ def sweep_size(seeds, beads_list, sizes, imputers, skip, max_iter=30):
             astro, shape, patches, H, noisy = sd.simulate_scene(SIZE_SCALE[size], None,
                                                                 True, rng)
             ssim_true = sd.score(astro, sd.deconvolve(H, noisy, shape, max_iter))
+            sets = bead_sets(shape, beads_list, "random", seed)
             for beads in beads_list:
                 for method in imputers:
                     if (method, size) in skip:
                         continue
-                    bead_rng = np.random.default_rng([seed, beads])
-                    r = _one(astro, shape, patches, noisy, beads, method, "random",
-                             bead_rng, max_iter)
+                    r = _one(astro, shape, patches, noisy, sets[beads], method, max_iter)
                     rows.append(dict(seed=seed, size=size, beads=beads, imputer=method,
                                      ssim_true=ssim_true, **r))
                     print(f"size={size} seed={seed} beads={beads:<4} {method:>9}  "
@@ -99,7 +115,7 @@ def sweep_size(seeds, beads_list, sizes, imputers, skip, max_iter=30):
 def summarise(df, keys):
     df = df.assign(dssim=df.ssim - df.ssim_true, log_rmse=np.log(df.psf_rmse))
     g = df.groupby(keys)
-    out = g[["psf_rmse", "ssim", "dssim", "t_impute"]].agg(["mean", "std"])
+    out = g[["psf_rmse", "ssim", "dssim", "t_impute", "t_rl"]].agg(["mean", "std"])
     out.columns = [f"{a}_{b}" for a, b in out.columns]
     out["psf_rmse_gmean"] = np.exp(g["log_rmse"].mean())
     out["psf_rmse_gsd"] = np.exp(g["log_rmse"].std().fillna(0))
@@ -155,13 +171,15 @@ def plot_layout(summary, imputers, beads, path):
 def plot_size(summary, imputers, beads, path):
     d = summary[summary.beads == beads]
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
-    # Imputers whose RMSE and SSIM lines coincide (within 5 %) share one labelled line
+    # Imputers whose lines coincide (RMSE within 5 %, ΔSSIM within 1e-4) share one line
     groups = []
     for method in imputers:
         dm = d[d.imputer == method].sort_values("size")
-        key = dm[["psf_rmse_gmean", "ssim_mean"]].to_numpy()
+        key = (dm.psf_rmse_gmean.to_numpy(), dm.dssim_mean.to_numpy())
         for g in groups:
-            if g["key"].shape == key.shape and np.allclose(g["key"], key, rtol=5e-2):
+            if (g["key"][0].shape == key[0].shape
+                    and np.allclose(g["key"][0], key[0], rtol=5e-2, atol=0)
+                    and np.allclose(g["key"][1], key[1], rtol=0, atol=1e-4)):
                 g["names"].append(method)
                 break
         else:
@@ -260,7 +278,8 @@ def main(argv=None):
         if a.mode == "size":
             md += ["**Imputation time**, s (mean):\n",
                    markdown_table(summary, col, None, lambda r: f"{r.t_impute_mean:.2f}", b),
-                   ""]
+                   "", "**RL time** with the imputed H, 30 iterations, s (mean):\n",
+                   markdown_table(summary, col, None, lambda r: f"{r.t_rl_mean:.2f}", b), ""]
     with open(os.path.join(a.outdir, f"{a.mode}_tables.md"), "w") as f:
         f.write("\n".join(md) + "\n")
     plot_b = 100 if 100 in beads_list else beads_list[0]
