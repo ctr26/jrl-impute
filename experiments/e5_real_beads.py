@@ -239,24 +239,34 @@ class RealFit:
         return self.o.psf(A)                                      # z0 plane, no tilt
 
 
-def fit_with_blur(o, v, basis, Yb, Wb, sigmas=(0.9, 1.1, 1.3)):
-    """Profile the global blur sigma (px) on the TRAINING beads' cost, then refine.
+def fit_with_blur(o, v, basis, Yb, Wb, sigmas=(0.9, 1.1, 1.3), n_starts=4, start_scale=0.3,
+                  seed=0):
+    """Profile the global blur sigma (px) and the theta start on the TRAINING beads' cost,
+    then refine the best. Start 0 is theta = 0 (the original single start); the others are
+    theta ~ N(0, start_scale^2) rad, drawn once and reused for every sigma. Selection uses
+    only training beads, so held-out beads never inform the choice.
     The defocus direction is not identifiable from symmetric planes (PROOFS.md T6);
     it does not affect the in-focus prediction, so +v is used."""
+    rng = np.random.default_rng(seed)
+    starts = [np.zeros(basis.p)] + [rng.normal(0, start_scale, basis.p)
+                                    for _ in range(n_starts - 1)]
     best = None
     for s in sigmas:
         o.blur_sigma = s
-        f = RealFit(o, v, basis, Yb, Wb, dz=[-2 * DZ, 0.0, 2 * DZ]).fit(outer=3)
-        h, _ = f.model(f.theta, f.tilt)
-        cost = float((f.resid(h)[0] ** 2).sum())
-        if best is None or cost < best[0]:
-            best = (cost, s, f)
+        for i, t0 in enumerate(starts):
+            f = RealFit(o, v, basis, Yb, Wb, dz=[-2 * DZ, 0.0, 2 * DZ])
+            f.theta = t0.copy()
+            f.fit(outer=3)
+            h, _ = f.model(f.theta, f.tilt)
+            cost = float((f.resid(h)[0] ** 2).sum())
+            if best is None or cost < best[0]:
+                best = (cost, s, f, i)
     o.blur_sigma = best[1]
     f = best[2]
     for _ in range(3):
         f.step_theta()
         f.step_nuisance()
-    f.sigma = best[1]
+    f.sigma, f.start = best[1], best[3]
     return f
 
 
@@ -326,7 +336,7 @@ def main():
                     f = fit_with_blur(o, v, basis, Y[tr], W[tr])
                     Pm = f.predict(Y[test])
                     preds[f"physics: {bname}"] = (Pm, time.time() - t1)
-                    print(f"    physics fit n={n}: blur sigma={f.sigma} px", flush=True)
+                    print(f"    physics fit n={n}: blur sigma={f.sigma} px, start {f.start}", flush=True)
                     # hybrid: registered model + GP on registered residual
                     Mtr = np.stack([register(p)[0] for p in f.predict(Y[tr])])
                     Mtr /= Mtr.sum((1, 2), keepdims=True)
