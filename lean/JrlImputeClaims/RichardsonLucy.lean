@@ -59,7 +59,9 @@ theorem sum_mul_backproj (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
     unfold fwd
     rw [Finset.mul_sum]
     exact Finset.sum_congr rfl fun j _ => by ring
-  rw [h, div_mul_cancel₀ _ (hAx i)]
+  rw [h]
+  have := hAx i
+  first | exact div_mul_cancel₀ _ (hAx i) | field_simp
 
 /-- General conservation law: dividing by `d`, the quantity `Σ_j d_j x'_j` equals `Σ b`. -/
 theorem rlStep_conserves (d : n → ℝ) (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
@@ -67,7 +69,8 @@ theorem rlStep_conserves (d : n → ℝ) (A : Matrix m n ℝ) (b : m → ℝ) (x
     ∑ j, d j * rlStep d A b x j = ∑ i, b i := by
   have h : ∀ j, d j * rlStep d A b x j = x j * backproj A b x j := fun j => by
     unfold rlStep
-    rw [mul_div_cancel₀ _ (hd j)]
+    have := hd j
+    first | (field_simp; ring) | field_simp
   simp_rw [h]
   exact sum_mul_backproj A b x hAx
 
@@ -88,7 +91,7 @@ theorem rlStepStd_conserves (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
 /-- Total forward flux equals `Σ_j (Σ_i A_ij) y_j`. -/
 theorem sum_fwd (A : Matrix m n ℝ) (y : n → ℝ) : ∑ i, fwd A y i = ∑ j, colSum A j * y j := by
   unfold fwd colSum
-  rw [Finset.sum_comm]
+  conv_lhs => rw [Finset.sum_comm]
   simp_rw [Finset.sum_mul]
   exact Finset.sum_congr rfl fun j _ => Finset.sum_congr rfl fun i _ => by ring
 
