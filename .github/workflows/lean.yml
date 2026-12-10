@@ -1,0 +1,25 @@
+name: Lean proofs
+
+on:
+  push:
+    branches: [master]
+    paths: ["lean/**", ".github/workflows/lean.yml"]
+  pull_request:
+    paths: ["lean/**", ".github/workflows/lean.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build and audit Lean proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1.7.1
+        with:
+          lake-package-directory: lean
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: true
+          # Fails on sorry, native_decide or any axiom beyond the three standard ones.
+          axiom-audit: true

@@ -1,0 +1,13 @@
+name = "jrl_impute_claims"
+defaultTargets = ["JrlImputeClaims"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "JrlImputeClaims"
