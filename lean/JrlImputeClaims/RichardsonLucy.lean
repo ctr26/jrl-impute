@@ -20,6 +20,8 @@ We take `beta = sigmaSq = 0` (so `c = A x`) and model `A` as a real matrix `m ×
   and the forward flux falls short of `Σ b` by `Σ_j x'_j` every iteration.
 -/
 
+noncomputable section
+
 namespace JrlImputeClaims
 
 open Finset
@@ -106,8 +108,7 @@ theorem rlStepCode_flux (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
     (hA : ∀ i j, 0 ≤ A i j) (hAx : ∀ i, fwd A x i ≠ 0) :
     ∑ i, fwd A (rlStepCode A b x) i = ∑ i, b i - ∑ j, rlStepCode A b x j := by
   rw [sum_fwd, ← rlStepCode_conserves A b x hA hAx]
-  simp_rw [add_mul, one_mul, Finset.sum_add_distrib]
-  ring
+  simp_rw [add_mul, one_mul, Finset.sum_add_distrib] <;> ring
 
 /-! ## J2: the shift at `:96` -/
 
@@ -119,7 +120,7 @@ theorem shift_pos (xi mn τ : ℝ) (hm : mn ≤ xi) (hτ : 0 < τ) : 0 < xi - mi
 /-- J2 for a whole vector, with `m = min x` (`Finset.univ.inf'`). -/
 theorem shift_vec_pos [Nonempty n] (x : n → ℝ) (τ : ℝ) (hτ : 0 < τ) (j : n) :
     0 < x j - min 0 (Finset.univ.inf' Finset.univ_nonempty x) + τ :=
-  shift_pos _ _ (Finset.inf'_le _ (Finset.mem_univ j)) hτ
+  shift_pos _ _ _ (Finset.inf'_le _ (Finset.mem_univ j)) hτ
 
 /-- The code only shifts when `minx < 0` (`:95`); an initial guess with `min x = 0` keeps its
 zero entries, so positivity of the iterate is not guaranteed by the shift alone. -/
@@ -150,3 +151,5 @@ theorem demo_noise_negative (blur : ℝ) (h : blur < 16 / 255) : blur + (0 - 16)
   linarith
 
 end JrlImputeClaims
+
+end
