@@ -123,7 +123,8 @@ theorem rlStepCode_one_pixel :
 /-- ... so its forward flux is `1/2`, not `Σ b = 1`. -/
 theorem rlStepCode_one_pixel_flux :
     ∑ i, fwd (fun _ _ => (1 : ℝ) : Matrix (Fin 1) (Fin 1) ℝ)
-      (rlStepCode (fun _ _ => (1 : ℝ)) (fun _ => (1 : ℝ)) (fun _ => (1 : ℝ))) i = 1 / 2 := by
+      (rlStepCode (fun _ _ => (1 : ℝ) : Matrix (Fin 1) (Fin 1) ℝ) (fun _ => (1 : ℝ))
+        (fun _ => (1 : ℝ))) i = 1 / 2 := by
   norm_num [rlStepCode, rlStep, backproj, fwd, colSum]
 
 /-- With every column sum of `A` equal to 1, the forward flux after every code step is exactly

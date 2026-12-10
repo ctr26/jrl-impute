@@ -43,8 +43,14 @@ theorem crop_float_width (c : ℝ) (w : ℤ) (hw : 0 ≤ w) (hl : (((w / 2 : ℤ
     pyTrunc (c + (((w + 1) / 2 : ℤ) : ℝ)) - pyTrunc (c - (((w / 2 : ℤ)) : ℝ)) = w := by
   have h1 : (0 : ℝ) ≤ (((w + 1) / 2 : ℤ) : ℝ) := by exact_mod_cast (by omega : (0 : ℤ) ≤ (w + 1) / 2)
   have h2 : (0 : ℝ) ≤ (((w / 2 : ℤ)) : ℝ) := by exact_mod_cast (by omega : (0 : ℤ) ≤ w / 2)
+  have hf1 := Int.floor_le c
+  have hf2 := Int.lt_floor_add_one c
+  have e1 : ⌊c + (((w + 1) / 2 : ℤ) : ℝ)⌋ = ⌊c⌋ + (w + 1) / 2 := by
+    rw [Int.floor_eq_iff]; push_cast; constructor <;> linarith
+  have e2 : ⌊c - (((w / 2 : ℤ)) : ℝ)⌋ = ⌊c⌋ - w / 2 := by
+    rw [Int.floor_eq_iff]; push_cast; constructor <;> linarith
   unfold pyTrunc
-  rw [if_pos (by linarith), if_pos (by linarith), Int.floor_add_int, Int.floor_sub_int]
+  rw [if_pos (by linarith), if_pos (by linarith), e1, e2]
   omega
 
 /-- Float centre `c = 5.5`, `w = 40` (the default `x`/`y` window of `cropNDv`): the bounds are
