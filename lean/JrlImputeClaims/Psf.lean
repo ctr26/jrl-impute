@@ -7,6 +7,10 @@ import Mathlib
   then `img[l:r]`. Python slicing turns a negative `l` into `l + dim` (clipped at 0) and clips
   both ends at `dim`. Integer `/` in Lean on `ℤ` is floor division for a positive divisor, and
   `ceil(w/2) = (w + 1) / 2`.
+  `crop_len_iff` assumes an integer centre. In the code the centre comes from
+  `ndimage.center_of_mass` (`:90`), a float, and `.astype(int)` truncates toward zero; for a
+  non-negative left edge this changes nothing (`crop_float_width`), but for a negative one the
+  width shrinks (`crop_float_example`: `c = 5.5`, `w = 40` gives width 39).
 * `simulate_demo.py:48` box PSF `np.ones((k,k)) / k**2`.
 -/
 
@@ -30,6 +34,32 @@ theorem crop_len_iff (dim c w : ℤ) (hw : 0 < w) (hc : 0 ≤ c) (hr : c + (w + 
     sliceLen dim (c - w / 2) (c + (w + 1) / 2) = w ↔ w / 2 ≤ c := by
   unfold sliceLen pyIdx
   split_ifs <;> omega
+
+/-- `ndarray.astype(int)` on a float: truncation toward zero. -/
+def pyTrunc (x : ℝ) : ℤ := if 0 ≤ x then ⌊x⌋ else ⌈x⌉
+
+/-- Float centre `c` with a non-negative left edge: the truncated bounds still differ by `w`. -/
+theorem crop_float_width (c : ℝ) (w : ℤ) (hw : 0 ≤ w) (hl : (((w / 2 : ℤ)) : ℝ) ≤ c) :
+    pyTrunc (c + (((w + 1) / 2 : ℤ) : ℝ)) - pyTrunc (c - (((w / 2 : ℤ)) : ℝ)) = w := by
+  have h1 : (0 : ℝ) ≤ (((w + 1) / 2 : ℤ) : ℝ) := by exact_mod_cast (by omega : (0 : ℤ) ≤ (w + 1) / 2)
+  have h2 : (0 : ℝ) ≤ (((w / 2 : ℤ)) : ℝ) := by exact_mod_cast (by omega : (0 : ℤ) ≤ w / 2)
+  unfold pyTrunc
+  rw [if_pos (by linarith), if_pos (by linarith), Int.floor_add_int, Int.floor_sub_int]
+  omega
+
+/-- Float centre `c = 5.5`, `w = 40` (the default `x`/`y` window of `cropNDv`): the bounds are
+`trunc(-14.5) = -14` and `trunc(25.5) = 25`, width 39. -/
+theorem crop_float_example : pyTrunc (11 / 2 + 20) - pyTrunc (11 / 2 - 20) = 39 := by
+  have h1 : pyTrunc (11 / 2 + 20) = 25 := by
+    unfold pyTrunc
+    rw [if_pos (by norm_num), Int.floor_eq_iff]
+    norm_num
+  have h2 : pyTrunc (11 / 2 - 20) = -14 := by
+    unfold pyTrunc
+    rw [if_neg (by norm_num), Int.ceil_eq_iff]
+    norm_num
+  rw [h1, h2]
+  norm_num
 
 /-- J6: the box PSF `ones((k,k)) / k^2` sums to 1. -/
 theorem box_psf_sum (k : ℕ) (hk : 0 < k) :
