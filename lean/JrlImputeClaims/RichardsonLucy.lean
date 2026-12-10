@@ -95,7 +95,6 @@ theorem sum_fwd (A : Matrix m n ℝ) (y : n → ℝ) : ∑ i, fwd A y i = ∑ j,
   unfold fwd colSum
   conv_lhs => rw [Finset.sum_comm]
   simp_rw [Finset.sum_mul]
-  exact Finset.sum_congr rfl fun j _ => Finset.sum_congr rfl fun i _ => by ring
 
 /-- Textbook step: the forward projection of `x'` carries exactly the flux of `b`. -/
 theorem rlStepStd_flux (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
@@ -108,7 +107,8 @@ theorem rlStepCode_flux (A : Matrix m n ℝ) (b : m → ℝ) (x : n → ℝ)
     (hA : ∀ i j, 0 ≤ A i j) (hAx : ∀ i, fwd A x i ≠ 0) :
     ∑ i, fwd A (rlStepCode A b x) i = ∑ i, b i - ∑ j, rlStepCode A b x j := by
   rw [sum_fwd, ← rlStepCode_conserves A b x hA hAx]
-  simp_rw [add_mul, one_mul, Finset.sum_add_distrib] <;> ring
+  simp_rw [add_mul, one_mul, Finset.sum_add_distrib]
+  ring
 
 /-! ## J2: the shift at `:96` -/
 
