@@ -22,3 +22,26 @@ Model: `A` is a real `nrays × nvoxels` matrix, `rmatvec` is `Aᵀ`, `beta = sig
 | Box PSF `ones((k,k))/k**2` sums to 1 (`simulate_demo.py:48`) | `box_psf_sum` | proved | |
 | Gaussian PSF `psf_guass` (`simulate_demo_variable_psf.py:50-59`) is a PSF (sums to 1) | — | out of scope (finding) | Not normalised: values `exp(-x²/2σ²) ≤ 1` on a 16×16 grid with `σ = 1/5`, total well above 1, so the blur scales the image; no Lean proof (needs `exp` bounds) |
 | Convergence / image quality of the deconvolution and NN imputation | — | out of scope | Empirical |
+
+## General results: early stopping and generalised RL
+
+Every result below holds for arbitrary `A ≥ 0`, `b ≥ 0` and normaliser `d` (no unit column sums, no worked examples). `x'` is one step `x_j v_j / d_j`, `v = Aᵀ(b / A x)`. Each theorem's docstring names the Python change it licenses.
+
+| Result | Theorem | Hypotheses | Code change (`richardson_lucy.py`) |
+|---|---|---|---|
+| **Likelihood ascent**: `Φ_d(x) = Σ b log(Ax + β) − Σ d x` never decreases, for any `d > 0` (textbook `d = Aᵀ1`; code `d = Aᵀ1 + 1` = L1-penalised Poisson EM) | `PhiB_rlStepB_ge`, `Phi_rlStep_ge`, `Phi_rlStepCode_ge` (`Monotone.lean`) | `x > 0`, `Ax + β > 0` | Log `Phi` each iteration as a monotone progress measure |
+| `Φ_d` bounded above by `Σ (b log b − b + β)` | `PhiB_le`, `Phi_le` | `d ≥ Aᵀ1`, `x ≥ 0` | `Phi_max` computable before the loop (`xlogy(b, b)`) |
+| **Stopping rule that provably fires**: `Φ(x_{k+1}) − Φ(x_k) < tol` within `⌈(Φ_max − Φ(x0))/tol⌉` steps | `rlB_stop_fires`, `rlCode_stop_fires`, `exists_small_increment` | `x0 > 0`, every ray sees a voxel, every voxel sees a ray with `b > 0` | Replace `if Rnrm[i] <= Rtol` (`:132`) with `if Phi - Phi_prev <= tol` |
+| Flux identity: `Σ Ax' = Σ b − Σ_j (d_j − colsum_j) x'_j` | `rlStep_flux`, `rlStep_residual_sum` (`Stopping.lean`) | `d ≠ 0`, `Ax ≠ 0` | — |
+| `Rnrm` floor for any `d ≠ Aᵀ1`: `m‖b − Ax'‖² ≥ (Σ (d − colsum) x')²`; code: `Rnrm ≤ Rtol` needs `Σ x' ≤ √m · Rtol · ‖b‖` | `rlStep_residual_lower`, `rlStepCode_residual_lower_general`, `rlStepCode_stop_forces_small_mass`, `fixed_residual_lower` | `A ≥ 0`, `Ax ≠ 0` | Drop the `+1`, or stop on `Phi`/`Xnrm` instead of `Rnrm` |
+| Textbook step has zero mean residual | `rlStepStd_residual_sum_zero` | `colsum ≠ 0`, `Ax ≠ 0` | — |
+| **KKT stop**: `x' − x = x (v/d − 1)`, and `x` is a fixed point iff `x_j = 0 ∨ v_j = d_j` (stationarity of `Φ_d`) | `rlStep_sub_eq_statResid`, `rlStep_fixed_iff`, `update_norm_zero_iff` | `d ≠ 0` | `if max(abs(x*(v/normalization - 1))) <= tol: break`; `Xnrm` is this residual |
+| Iterates bounded: `0 ≤ x_k ≤ Σ b / d` | `rlStep_iterate_bound` | `d > 0`, `A x_k > 0` (assumed per iterate) | Guard `x <= b.sum()/normalization` |
+| Scale invariance in `x0`; homogeneity in `b` | `rlStep_smul_x`, `rlStep_smul_b` (`Generalised.lean`) | `c ≠ 0` | Normalise `x0`, `b` freely |
+| **Absorbing-zero fix**: start `Aᵀb + τ` keeps every iterate strictly positive for any `d > 0` | `rlStep_iterate_pos_from_shifted_start`, `rlStep_iterate_pos`, `rlStep_iterate_fwd_pos` | `b > 0`, every column has a positive entry | `x = trAb + tau` (`:75`) |
+| Background / read noise (`beta`, `sigmaSq`): non-negativity, `Σ d x' ≤ Σ b`, positivity of iterates | `rlStepBg_*`, `rlStepNoise_*` | `β ≥ 0`; with `σ² > 0`, `b ≥ 0` suffices | Default `sigmaSq = tau` |
+| Relaxed RL `(1−ω)x + ω·RL(x)`: conservation, same fixed points, non-negativity; safe over-relaxation when `v/d ≥ 1 − 1/ω` | `rlRelax_conserves`, `rlRelax_fixed_iff`, `rlRelax_nonneg_over` | `ω ∈ [0,1]` or per-pixel condition | `x = (1-omega)*x_prev + omega*x_prev*v/normalization` |
+| Tunable L1 weight `d = Aᵀ1 + λ`: `Σ Ax' = Σ b − λ Σ x'` | `rlStepL1_conserves`, `rlStepL1_flux` | — | `normalization = A.rmatvec(ones) + lam` |
+| Power RL `x (v/d)^p`: non-negative, same fixed points as RL for `p ≠ 0` | `rlPow_nonneg`, `rlPow_fixed_iff_vec` | `x > 0` | `x = x_prev*np.power(v/normalization, p)` |
+
+Not proved: convergence of the iterates, rates, floating-point error. The likelihood stop certifies a small increment, not closeness to the optimum.

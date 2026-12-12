@@ -1,2 +1,5 @@
 import JrlImputeClaims.RichardsonLucy
 import JrlImputeClaims.Psf
+import JrlImputeClaims.Monotone
+import JrlImputeClaims.Stopping
+import JrlImputeClaims.Generalised
